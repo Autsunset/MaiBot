@@ -2,6 +2,11 @@
 
 # [1.3.19] - 2026-10-29
 
+## Autsunset Fork（2026-11-19）
+
+- 插件 API：支持独立会话借用 MaiBot 的共享浏览器，与 HTML 渲染串行运行，避免 Chromium 内存峰值叠加。
+- 运维：提供 B 站与 ModelScope 官方网页登录工具，验证登录后安全写入插件 Cookie 文件。
+
 ## Autsunset Fork（2026-11-12）
 
 - 插件 API：数据库查询支持按稳定排序使用 offset 分页，便于插件分批读取较大的结果集。

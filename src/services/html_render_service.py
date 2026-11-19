@@ -166,8 +166,7 @@ class HTMLRenderService:
         self._intentional_browser_close: bool = False
         self._playwright: Any = None
         self._render_count: int = 0
-        self._render_semaphore: Optional[asyncio.Semaphore] = None
-        self._render_semaphore_limit: int = 0
+        self.browser_slot = asyncio.Lock()
 
     def _get_render_config(self) -> PluginRuntimeRenderConfig:
         """读取当前插件运行时的浏览器渲染配置。
@@ -178,19 +177,13 @@ class HTMLRenderService:
 
         return config_manager.get_global_config().plugin_runtime.render
 
-    def _get_render_semaphore(self) -> asyncio.Semaphore:
-        """根据当前配置返回渲染并发信号量。
-
-        Returns:
-            asyncio.Semaphore: 控制并发的信号量对象。
-        """
-
+    async def new_plugin_context(self, options: Dict[str, Any]) -> Any:
+        """在调用方持有共享浏览器槽位时创建独立会话。"""
         config = self._get_render_config()
-        limit = max(1, int(config.concurrency_limit))
-        if self._render_semaphore is None or self._render_semaphore_limit != limit:
-            self._render_semaphore = asyncio.Semaphore(limit)
-            self._render_semaphore_limit = limit
-        return self._render_semaphore
+        if not config.enabled:
+            raise RuntimeError("插件运行时浏览器能力已禁用")
+        browser = await self._ensure_browser(config)
+        return await browser.new_context(**options)
 
     async def render_html_to_png(self, request: HtmlRenderRequest) -> HtmlRenderResult:
         """将 HTML 内容渲染为 PNG 图片。
@@ -211,8 +204,7 @@ class HTMLRenderService:
             raise RuntimeError("插件运行时浏览器渲染能力已禁用")
 
         normalized_request = self._normalize_request(request, config)
-        semaphore = self._get_render_semaphore()
-        async with semaphore:
+        async with self.browser_slot:
             start_time = time.perf_counter()
             browser = await self._ensure_browser(config)
             context: Any = None
@@ -358,7 +350,7 @@ class HTMLRenderService:
             config: 当前浏览器渲染配置。
 
         Returns:
-            Any: 连接成功时返回 Browser；否则返回 ``None``。
+            Any: 已配置外部端点时返回 Browser；未配置时返回 ``None``。
         """
 
         if not config.browser_ws_endpoint.strip():
@@ -366,19 +358,15 @@ class HTMLRenderService:
 
         try:
             timeout_ms = int(config.startup_timeout_sec * 1000)
-            logger.info(
-                "HTML 渲染服务准备连接现有浏览器: "
-                f"endpoint={config.browser_ws_endpoint.strip()}, timeout_ms={timeout_ms}"
-            )
+            logger.info(f"HTML 渲染服务准备连接现有浏览器: timeout_ms={timeout_ms}")
             browser = await playwright.chromium.connect_over_cdp(
                 config.browser_ws_endpoint.strip(),
                 timeout=timeout_ms,
             )
             logger.info("HTML 渲染服务已连接到现有浏览器")
             return browser
-        except Exception as exc:
-            logger.warning(f"连接现有浏览器失败，将回退为本地启动: {exc}")
-            return None
+        except Exception:
+            raise RuntimeError("无法连接配置的共享浏览器，不启动独立浏览器") from None
 
     async def _launch_browser(self, playwright: Any, config: PluginRuntimeRenderConfig) -> Any:
         """启动本地 Chromium 浏览器。

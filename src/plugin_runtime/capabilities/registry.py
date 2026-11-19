@@ -5,7 +5,7 @@ from src.files.capability import file_capability
 from src.plugin_runtime.host.capability_service import CapabilityImpl
 from src.plugin_runtime.upload_store import claim_upload
 
-from . import desktop_pet, internal_chat, market, personality, web
+from . import browser, desktop_pet, internal_chat, market, personality, web
 
 if TYPE_CHECKING:
     from src.plugin_runtime.host.supervisor import PluginSupervisor
@@ -132,4 +132,5 @@ def register_capability_impls(manager: "PluginRuntimeManager", supervisor: "Plug
     _register("statistics.local.tool_trend", manager._cap_statistics_local_tool_trend)
     _register("statistics.local.online_time_trend", manager._cap_statistics_local_online_time_trend)
     _register("render.html2png", manager._cap_render_html2png)
+    _register("render.browser", browser.handle)
     logger.debug("已注册全部主程序能力实现")

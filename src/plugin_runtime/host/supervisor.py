@@ -1323,6 +1323,9 @@ class PluginRunnerSupervisor:
 
             removed_llm_providers = client_registry.unregister_plugin_providers(payload.plugin_id)
         self._authorization.revoke_permission_token(payload.plugin_id)
+        from src.plugin_runtime.capabilities.browser import release_owners
+
+        await release_owners({payload.plugin_id})
         removed_registration = self._registered_plugins.pop(payload.plugin_id, None) is not None
         self._usage_loaded_plugin_ids.discard(payload.plugin_id)
         await self._unregister_all_message_gateway_drivers_for_plugin(payload.plugin_id)
@@ -2091,6 +2094,9 @@ class PluginRunnerSupervisor:
 
         for plugin_id in list(self._message_gateway_states.keys()):
             await self._unregister_all_message_gateway_drivers_for_plugin(plugin_id)
+        from src.plugin_runtime.capabilities.browser import release_owners
+
+        await release_owners(set(self._registered_plugins))
         self._clear_runner_state()
 
     async def _health_check_loop(self) -> None:

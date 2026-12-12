@@ -2466,6 +2466,8 @@ class OpenaiClient(AdapterClient[AsyncStream[ChatCompletionChunk], ChatCompletio
             options=options,
         )
         audio = response.content
+        if tts_request.decode_audio is not None:
+            audio = await asyncio.to_thread(tts_request.decode_audio, audio)
         validate_tts_audio_response(model, audio, tts_request.media_type)
         return SpeechAudio(audio, tts_request.media_type)
 

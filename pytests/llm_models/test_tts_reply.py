@@ -16,6 +16,7 @@ from src.config.config import ModelConfig, config_manager
 from src.config.model_configs import APIProvider, ModelInfo
 from src.llm_models.model_client.base_client import client_registry
 from src.llm_models.model_client.openai_client import OpenaiClient
+from src.llm_models.model_client.openai_dialects import build_openai_tts_request
 from src.llm_models.model_client.openai_responses_client import OpenAIResponsesClient
 from src.maisaka.builtin_tool.context import PostProcessedReplyMessage
 from src.maisaka.builtin_tool.reply import get_tool_spec
@@ -29,6 +30,8 @@ from src.webui.routers import model as model_router
     (OpenAIResponsesClient, "/v1/", "with_text", "deepseek-tts", "tide"),
     (OpenaiClient, "/step_plan/v1", "voice_only", "stepaudio-3-tts", "zixinnansheng"),
     (OpenaiClient, "/v1", "with_text", "step-tts-mini", "wenrounvsheng"),
+    (OpenaiClient, "/v1", "voice_only", "mimo-v2.5-tts", "冰糖"),
+    (OpenAIResponsesClient, "", "with_text", "mimo-v2.5-tts", "Mia"),
 ])
 async def test_reply_attachment_uses_assigned_voice_once(
     monkeypatch: pytest.MonkeyPatch, client_type: Type[OpenaiClient], path: str, mode: VoiceMode, identifier: str, voice_id: str,
@@ -58,6 +61,16 @@ async def test_reply_attachment_uses_assigned_voice_once(
         requests.append(request)
         assert request.method == "POST"
         assert request.headers["authorization"] == "Bearer test-key"
+        if identifier == "mimo-v2.5-tts":
+            assert request.url.path == "/v1/chat/completions"
+            assert request.headers["accept"] == "application/json"
+            assert json.loads(request.content) == {
+                "model": identifier,
+                "messages": [{"role": "user", "content": ""}, {"role": "assistant", "content": text}],
+                "audio": {"format": "wav", "voice": voice_id},
+            }
+            data = base64.b64encode(audio).decode("ascii")
+            return httpx.Response(200, json={"choices": [{"message": {"audio": {"data": data}}}]})
         if identifier == "deepseek-tts":
             assert request.url.path == "/v1/tools/tts"
             assert json.loads(request.content) == {"text": text, "voice_id": voice_id, "format": "wav"}
@@ -91,6 +104,56 @@ async def test_reply_attachment_uses_assigned_voice_once(
     audio_data = segment.data
     assert isinstance(audio_data, str)
     assert base64.b64decode(audio_data) == audio
+
+
+def test_mimo_tts_rejects_invalid_voices_and_reserves_text_for_assistant() -> None:
+    options = dict(base_url="https://api.xiaomimimo.com/v1", model="mimo-v2.5-tts", text="正文")
+    request = build_openai_tts_request(**options, voice_id=None, extra_params={"instructions": "轻声"})
+    assert request.body["messages"] == [{"role": "user", "content": "轻声"}, {"role": "assistant", "content": "正文"}]
+    assert request.body["audio"] == {"format": "wav", "voice": "冰糖"}
+    with pytest.raises(ValueError, match="音色"):
+        build_openai_tts_request(**options, voice_id="unknown")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    b"not json",
+    b'{"choices":[]}',
+    b'{"choices":[{"message":{"audio":{"data":"!!!"}}}]}',
+    b'{"choices":[{"message":{"audio":{"data":"YWJj"}}}]}',
+    b'{"choices":[{"finish_reason":"length","message":{"audio":{"data":"YWJj"}}}]}',
+])
+async def test_mimo_rejects_missing_invalid_or_truncated_audio(monkeypatch: pytest.MonkeyPatch, content: bytes):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=content))
+    async with httpx.AsyncClient(transport=transport) as http_client:
+        monkeypatch.setattr("src.llm_models.model_client.openai_client.DefaultAsyncHttpxClient", lambda **kw: http_client)
+        client = OpenaiClient(APIProvider(name="test", base_url="https://tts.test", api_key="test-key"))
+        with pytest.raises(ValueError, match="MiMo|WAV"):
+            await client.synthesize_speech("mimo-v2.5-tts", "你好", "冰糖")
+
+
+@pytest.mark.asyncio
+async def test_mimo_preview_uses_official_endpoint_and_decodes_wav(monkeypatch: pytest.MonkeyPatch):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", ""))
+        wav.writeframes(bytes(480))
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://api.xiaomimimo.com/v1/chat/completions"
+        body = json.loads(request.content)
+        assert body["audio"] == {"voice": "茉莉", "format": "wav"}
+        data = base64.b64encode(output.getvalue()).decode("ascii").rstrip("=")
+        return httpx.Response(200, json={"choices": [{"message": {"audio": {"data": f"data:audio/wav;base64,{data}"}}}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(receive))
+    monkeypatch.setattr("src.llm_models.model_client.openai_client.DefaultAsyncHttpxClient", lambda **kw: client)
+    preview = model_router.SpeechPreviewRequest(
+        model_identifier="mimo-v2.5-tts", voice_id="茉莉", draft_api_key=SecretStr("draft-key"),
+    )
+    response = await model_router.preview_speech(preview)
+    assert response.body == output.getvalue() and response.media_type == "audio/wav"
+    assert client.is_closed
 
 
 @pytest.mark.asyncio

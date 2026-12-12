@@ -55,6 +55,22 @@ const stepLegacyVoices = [
 ]
 const ttsTemplates: SpeechTemplate[] = [
   {
+    id: 'mimo-v2.5-tts',
+    label: '小米 MiMo-V2.5-TTS',
+    providerId: 'xiaomi_mimo',
+    voices: [
+      { id: '冰糖', label: '冰糖（中文女声）' },
+      { id: '茉莉', label: '茉莉（中文女声）' },
+      { id: '苏打', label: '苏打（中文男声）' },
+      { id: '白桦', label: '白桦（中文男声）' },
+      { id: 'Mia', label: 'Mia（英文女声）' },
+      { id: 'Chloe', label: 'Chloe（英文女声）' },
+      { id: 'Milo', label: 'Milo（英文男声）' },
+      { id: 'Dean', label: 'Dean（英文男声）' },
+      { id: 'mimo_default', label: 'MiMo 默认（随服务区域变化）' },
+    ],
+  },
+  {
     id: 'deepseek-tts',
     label: 'DeepSeek TTS',
     providerId: 'deepseek',

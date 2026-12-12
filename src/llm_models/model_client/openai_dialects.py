@@ -9,6 +9,9 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Mapping, Tuple
 from urllib.parse import urlsplit
+import base64
+import binascii
+import json
 
 from src.llm_models.openai_compat import (
     normalize_openai_base_url,
@@ -52,6 +55,7 @@ __all__ = [
     "DEFAULT_OPENAI_CHAT_DIALECT",
     "EMBEDDING_PROTOCOL_EXTRA_KEYS",
     "IMAGE_EMBEDDING_ONLY_EXTRA_KEYS",
+    "MIMO_TTS_PROTOCOL",
     "NativeEmbeddingProtocolSpec",
     "NativeEmbeddingRequest",
     "NativeEmbeddingResult",
@@ -129,6 +133,7 @@ CHAT_COMPLETIONS_ASR_PROTOCOL = "chat_completions"
 
 OPENAI_TTS_PROTOCOL = "openai"
 DEEPSEEK_TTS_PROTOCOL = "deepseek"
+MIMO_TTS_PROTOCOL = "mimo"
 STEPFUN_TTS_PROTOCOL = "stepfun"
 
 TTS_MEDIA_TYPES_BY_FORMAT: Dict[str, str] = {
@@ -546,6 +551,7 @@ class OpenAITtsProtocolSpec:
     max_text_error: str | None = None
     official_base_url: str | None = None
     matches_model: Callable[[str, str], bool] | None = None
+    decode_audio: Callable[[bytes], bytes] | None = None
 
 
 @dataclass(frozen=True)
@@ -558,6 +564,7 @@ class ResolvedTtsRequest:
     extra_headers: Dict[str, str]
     extra_query: Dict[str, Any]
     media_type: str
+    decode_audio: Callable[[bytes], bytes] | None = None
 
 
 def _build_standard_openai_tts_body(
@@ -572,6 +579,52 @@ def _build_standard_openai_tts_body(
     body["voice"] = voice
     body.setdefault("response_format", "wav")
     return body
+
+
+def _build_mimo_tts_body(
+    model: str,
+    text: str,
+    voice: str,
+    extra_body: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """MiMo 朗读 assistant 正文，user 只用于指示说话风格。"""
+    body = dict(extra_body)
+    instructions = body.pop("instructions", "")
+    if not isinstance(instructions, str):
+        raise ValueError("MiMo 语音风格 instructions 必须是字符串")
+    if body.pop("response_format", "wav") != "wav" or body.pop("format", "wav") != "wav":
+        raise ValueError("MiMo 语音附件只支持 WAV 格式")
+    if body.pop("stream", False):
+        raise ValueError("MiMo 语音附件只支持非流式 WAV")
+    body.update(
+        model=model,
+        messages=[{"role": "user", "content": instructions}, {"role": "assistant", "content": text}],
+        audio={"format": "wav", "voice": voice},
+    )
+    return body
+
+
+def _decode_mimo_tts_audio(content: bytes) -> bytes:
+    """从非流式 Chat Completions 响应提取语音，不将响应正文写入异常信息。"""
+    try:
+        payload = json.loads(content)
+        choice = payload["choices"][0]
+        encoded = choice["message"]["audio"]["data"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError("MiMo 未返回有效的合成语音") from exc
+    if choice.get("finish_reason") == "length":
+        raise ValueError("MiMo 语音合成结果被截断")
+    if not isinstance(encoded, str):
+        raise ValueError("MiMo 返回的音频为空")
+    if encoded.startswith("data:"):
+        encoded = encoded.partition(";base64,")[2]
+    encoded = "".join(encoded.split())
+    if not encoded:
+        raise ValueError("MiMo 返回的音频为空")
+    try:
+        return base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("MiMo 返回的音频编码无效") from exc
 
 
 def _build_deepseek_tts_body(
@@ -730,7 +783,7 @@ def build_openai_tts_request(
 
     extra_headers = dict(request_overrides.extra_headers)
     if not any(key.lower() == "accept" for key in extra_headers):
-        extra_headers["Accept"] = media_type
+        extra_headers["Accept"] = "application/json" if spec.decode_audio is not None else media_type
 
     return ResolvedTtsRequest(
         protocol=spec.name,
@@ -739,6 +792,7 @@ def build_openai_tts_request(
         extra_headers=extra_headers,
         extra_query=dict(request_overrides.extra_query),
         media_type=media_type,
+        decode_audio=spec.decode_audio,
     )
 
 
@@ -758,6 +812,19 @@ def validate_tts_audio_response(model: str, audio: bytes, media_type: str) -> No
         raise ValueError(f"{model} 未返回有效的音频数据")
 
 
+register_openai_tts_protocol(
+    OpenAITtsProtocolSpec(
+        name=MIMO_TTS_PROTOCOL,
+        endpoint_path="/chat/completions",
+        build_body=_build_mimo_tts_body,
+        decode_audio=_decode_mimo_tts_audio,
+        ensure_v1_prefix=True,
+        default_voices={"mimo-v2.5-tts": "冰糖"},
+        allowed_voices=("冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean", "mimo_default"),
+        official_base_url="https://api.xiaomimimo.com/v1",
+        matches_model=lambda _base_url, model: model == "mimo-v2.5-tts",
+    )
+)
 register_openai_tts_protocol(
     OpenAITtsProtocolSpec(
         name=DEEPSEEK_TTS_PROTOCOL,

@@ -647,6 +647,7 @@ describe('ModelConfigPage 特征化', () => {
   })
 
   it.each([
+    ['小米 MiMo-V2.5-TTS', 'mimo-v2.5-tts', 'Xiaomi MiMo', '冰糖', '茉莉（中文女声）', '茉莉'],
     ['DeepSeek TTS', 'deepseek-tts', 'DeepSeek', '海星', '暗潮（男声）', 'tide'],
     [
       'StepAudio 3 TTS',

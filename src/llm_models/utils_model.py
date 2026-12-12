@@ -57,7 +57,6 @@ from src.llm_models.request_snapshot import (
     mark_request_final_failure,
     mark_request_succeeded,
     save_failed_request_snapshot,
-    serialize_client_request_snapshot,
     update_failed_request_attempt,
 )
 from src.llm_models.payload_content.context_item import ContextItem, ContextItemBuilder
@@ -70,6 +69,7 @@ from src.llm_models.payload_content.tool_option import (
 from src.llm_models.utils import compress_messages, llm_usage_recorder
 from src.services.model_task_usage_service import track_model_task_usage
 
+from .profile_retry import ProfileRetryHistory, profile_retry_history
 from .request_admission import ModelQueueFullError, ModelQueueTimeoutError, model_request_admission
 from .request_timing import summarize_request_timing
 from .text_tool_call import normalize_text_tool_response
@@ -930,11 +930,13 @@ class LLMOrchestrator:
         self,
         exclude_models: Optional[Set[str]] = None,
         model_name: Optional[str] = None,
+        retry_history: Optional[ProfileRetryHistory] = None,
     ) -> Tuple[ModelInfo, APIProvider, BaseClient]:
         """根据策略选择一个可用模型。
 
         Args:
             exclude_models: 本次请求中需要排除的模型名称集合。
+            retry_history: 仅用于人物画像的顺序重试，配置热更新后不再使用旧记录。
 
         Returns:
             Tuple[ModelInfo, APIProvider, BaseClient]: 选中的模型、提供商与客户端实例。
@@ -976,6 +978,11 @@ class LLMOrchestrator:
             selected_model_name = next(
                 model_name for model_name in self.model_for_task.model_list if model_name in available_models
             )
+            if exclude_models and retry_history is not None and retry_history.revision == config_manager.reload_revision:
+                preferred = retry_history.choose(available_models)
+                if preferred != selected_model_name:
+                    logger.info(f"[profile-retry] 连续硬超时，暂后移 {selected_model_name}，优先尝试 {preferred}")
+                    selected_model_name = preferred
         elif strategy == "balance":
             # 负载均衡策略：根据总tokens和惩罚值选择
             selected_model_name = min(
@@ -1082,7 +1089,7 @@ class LLMOrchestrator:
                 api_provider=api_provider,
                 client_type=api_provider.client_type,
                 error=error,
-                internal_request=serialize_client_request_snapshot(active_request),
+                internal_request=active_request,
                 model_info=model_info,
                 operation="client.request",
                 provider_request={},
@@ -1367,7 +1374,7 @@ class LLMOrchestrator:
                 api_provider=api_provider,
                 client_type=api_provider.client_type,
                 error=error,
-                internal_request=serialize_client_request_snapshot(request),
+                internal_request=request,
                 model_info=model_info,
                 operation="model.queue_full" if isinstance(error, ModelQueueFullError) else "model.queue_timeout",
                 provider_request={
@@ -1391,7 +1398,7 @@ class LLMOrchestrator:
                 api_provider=api_provider,
                 client_type=api_provider.client_type,
                 error=timeout_error,
-                internal_request=serialize_client_request_snapshot(request),
+                internal_request=request,
                 model_info=request.model_info,
                 operation="task.hard_timeout",
                 provider_request={"hard_timeout": timeout_s},
@@ -1456,6 +1463,15 @@ class LLMOrchestrator:
         timing_started = time.perf_counter()
         failed_models_this_request: Set[str] = set()
         max_attempts = 1 if str(model_name or "").strip() else len(self.model_for_task.model_list)
+        retry_history = None
+        if (
+            self.task_name == "fast_model"
+            and self.request_type == "A_Memorix.PersonProfileEvidenceClassify"
+            and request_type == RequestType.RESPONSE
+            and max_attempts >= 3
+            and self.model_for_task.selection_strategy.strip().lower() == "sequential"
+        ):
+            retry_history = profile_retry_history(config_manager.reload_revision)
         last_exception: Optional[Exception] = None
         last_model_name = ""
         trace_context = RequestTraceContext(
@@ -1468,6 +1484,7 @@ class LLMOrchestrator:
             model_info, api_provider, client = await self._select_model(
                 exclude_models=failed_models_this_request,
                 model_name=model_name,
+                retry_history=retry_history,
             )
             if request_type == RequestType.RESPONSE and force_stream_mode:
                 # 请求级副本也覆盖重试及候选模型切换，避免改变其他任务的流式设置。
@@ -1543,6 +1560,8 @@ class LLMOrchestrator:
                 )
                 if self.request_type.startswith("maisaka."):
                     logger.debug(f"LLMOrchestrator[{self.request_type}] 模型 model={model_info.name} 已返回 API 响应")
+                if retry_history is not None and model_index > 0:
+                    retry_history.record(model_info.name, timed_out=False)
                 response_tokens = response.usage.total_tokens if response.usage else 0
                 self._adjust_model_usage(model_info.name, tokens_delta=response_tokens, usage_penalty_delta=-1)
                 response.request_timings = self._record_request_timing(trace_context, timing_started, status="succeeded")
@@ -1565,13 +1584,18 @@ class LLMOrchestrator:
                 last_exception = e.original_exception or e
                 if request is None:
                     raise
+                if retry_history is not None and model_index > 0:
+                    if isinstance(e, LLMTaskTimeoutError):
+                        retry_history.record(model_info.name, timed_out=True)
+                    else:
+                        retry_history.forget(model_info.name)
                 if not has_request_snapshot(last_exception):
                     snapshot_path = await asyncio.to_thread(
                         save_failed_request_snapshot,
                         api_provider=api_provider,
                         client_type=api_provider.client_type,
                         error=last_exception,
-                        internal_request=serialize_client_request_snapshot(request),
+                        internal_request=request,
                         model_info=model_info,
                         operation="client.request",
                         provider_request={},

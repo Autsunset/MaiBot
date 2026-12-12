@@ -36,6 +36,21 @@ Start with the backend's actual slot count. Size the queue and its deadline
 for the acceptable background-work age, not for unlimited backlog. GPU
 offload can shorten inference, but does not replace admission control.
 
+## Profile classification retries
+
+`A_Memorix.PersonProfileEvidenceClassify` uses the configured `fast_model`
+primary first. With sequential selection and at least two backups, a backup
+that hits two consecutive hard timeouts less than 15 minutes apart can move
+behind a recently successful backup. Candidates without recent evidence keep
+their place. No model is removed: if the promoted backup fails, the remaining
+models are still attempted. Success restores normal priority, and evidence
+expires after 15 minutes or on configuration reload.
+
+Only automatic retries of this background task use the history. Explicit
+choices, embeddings, other tasks and timeout budgets are unchanged. The
+in-process history contains only model names, timestamps and timeout counts.
+Look for `[profile-retry]` to see an actual change of retry order.
+
 ## Output Budget Failures
 
 Responses API replies marked incomplete because of `max_output_tokens`

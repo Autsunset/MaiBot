@@ -844,7 +844,7 @@ def save_failed_request_snapshot(
     api_provider: APIProvider,
     client_type: str,
     error: Exception,
-    internal_request: dict[str, Any],
+    internal_request: Dict[str, Any] | ClientRequest,
     model_info: ModelInfo,
     operation: str,
     provider_request: dict[str, Any],
@@ -853,6 +853,9 @@ def save_failed_request_snapshot(
     """首次失败保存固定快照，后续失败只追加事件。"""
     if request_snapshots_suppressed():
         return None
+    # 调度器在线程中进入这里后再序列化，避免在事件循环上处理多模态内容和工具定义。
+    if not isinstance(internal_request, dict):
+        internal_request = serialize_client_request_snapshot(internal_request)
     from src.maisaka.display.prompt_preview_logger import PromptPreviewLogger
 
     try:

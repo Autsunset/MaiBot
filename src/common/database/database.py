@@ -40,7 +40,7 @@ def set_sqlite_pragma(dbapi_connection: "SQLite3Connection", connection_record):
     """
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA cache_size=-64000")  # 负值表示KB,64000KB = 64MB
+    cursor.execute("PRAGMA cache_size=-16384")  # 负值以 KiB 为单位，连接池中每个连接的预算为 16 MiB
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA busy_timeout=1000")  # 1秒超时

@@ -84,6 +84,14 @@ cherry-pick that older eight-file implementation over the newer architecture.
 It remains available in this same repository for a deliberate feature-by-feature
 port and review.
 
+## NAS SQLite cache budget (2026-12-12)
+
+The main pool and thread-local memory store use a 16 MiB page cache budget per
+connection. The latter is a one-line compatibility patch in
+`src/A_memorix/core/storage/sqlite_connection.py`: `MaiBot_branch` hard-codes
+62.5 MiB per thread without a host setting. On subtree sync, prefer an upstream
+setting once available. This does not limit stored memories or retrieval results.
+
 ## Request image-budget work
 
 The image-budget draft was moved into this repository from the fnOS maintenance

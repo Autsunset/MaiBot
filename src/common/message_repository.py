@@ -207,39 +207,35 @@ def find_messages(
             conditions.append(Messages.is_command == False)  # noqa: E712
 
         statement = select(Messages).where(*conditions)
+        newest_first = limit > 0 and limit_mode != "earliest"
         with get_db_session(auto_commit=False) as session:
-            if limit > 0:
-                if limit_mode == "earliest":
-                    statement = statement.order_by(message_time_expression(time_field), Messages.id).limit(limit)
-                    results = list(session.exec(statement).all())
-                else:
-                    statement = statement.order_by(
-                        message_time_expression(time_field).desc(), col(Messages.id).desc()
-                    ).limit(limit)
-                    results = list(session.exec(statement).all())
-                    results = list(reversed(results))
-            else:
-                if sort:
-                    order_terms: list[Any] = []
-                    for field_name, direction in sort:
-                        sort_field = _resolve_field(field_name)
-                        if sort_field is None:
-                            logger.warning(f"排序字段 '{field_name}' 在 Messages 模型中未找到。将跳过此排序条件。")
-                            continue
-                        order_terms.append(sort_field.asc() if direction == 1 else sort_field.desc())
-                    if order_terms:
-                        statement = statement.order_by(*order_terms)
-                results = list(session.exec(statement).all())
+            if newest_first:
+                statement = statement.order_by(
+                    message_time_expression(time_field).desc(), col(Messages.id).desc()
+                ).limit(limit)
+            elif limit > 0:
+                statement = statement.order_by(message_time_expression(time_field), Messages.id).limit(limit)
+            elif sort:
+                order_terms: list[Any] = []
+                for field_name, direction in sort:
+                    sort_field = _resolve_field(field_name)
+                    if sort_field is None:
+                        logger.warning(f"排序字段 '{field_name}' 在 Messages 模型中未找到。将跳过此排序条件。")
+                        continue
+                    order_terms.append(sort_field.asc() if direction == 1 else sort_field.desc())
+                if order_terms:
+                    statement = statement.order_by(*order_terms)
 
-            if filter_intercept_message_level is not None:
-                filtered_results = []
-                for msg in results:
-                    config = _parse_additional_config(msg)
-                    if config.get("intercept_message_level", 0) <= filter_intercept_message_level:
-                        filtered_results.append(msg)
-                results = filtered_results
-
-            return [_message_to_instance(msg) for msg in results]
+            # 单次查询分批转换，避免同时保留全部原始消息和反序列化结果。拦截过滤仍在 LIMIT 后执行。
+            messages = [
+                _message_to_instance(message)
+                for message in session.exec(statement.execution_options(yield_per=256))
+                if filter_intercept_message_level is None
+                or _parse_additional_config(message).get("intercept_message_level", 0) <= filter_intercept_message_level
+            ]
+            if newest_first:
+                messages.reverse()
+            return messages
     except Exception as e:
         log_message = (
             "使用 SQLModel 查找消息失败 "

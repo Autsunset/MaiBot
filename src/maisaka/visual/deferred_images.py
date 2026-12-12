@@ -4,7 +4,6 @@
 ContextVar 隔离并发构建，不改写历史消息、原始图片或公共 Context Item 协议。
 """
 
-from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
@@ -12,9 +11,9 @@ from typing import Callable, Dict, List, Optional, ParamSpec, Tuple, TypeVar, Un
 
 from PIL.Image import DecompressionBombError
 
-import threading
 import uuid
 
+from src.common.image_cache import ImagePayloadCache
 from src.common.utils.image_path import StoredImagePathError
 from src.llm_models.payload_content.context_item import (
     AssistantMessageItem,
@@ -142,35 +141,21 @@ class VisualByteCache:
     """按字节预算缓存读盘得到的图片和表情，避免历史全量驻留。"""
 
     def __init__(self, max_bytes: int = VISUAL_BYTE_CACHE_BUDGET) -> None:
-        if max_bytes <= 0:
-            raise ValueError("视觉字节缓存上限必须大于 0")
         self.max_bytes = max_bytes
-        self._items: OrderedDict[str, bytes] = OrderedDict()
-        self._total_bytes = 0
-        self._lock = threading.Lock()
+        self._cache = ImagePayloadCache[str, bytes](max_bytes=max_bytes, max_entries=4096)
 
     @property
     def total_bytes(self) -> int:
-        return self._total_bytes
+        return self._cache.total_bytes
 
     def get_or_load(self, key: str, loader: Callable[[], bytes]) -> bytes:
         """命中时直接返回；未命中时调用 loader，并在超过预算时淘汰最老项。"""
 
-        with self._lock:
-            cached = self._items.get(key)
-            if cached is not None:
-                self._items.move_to_end(key)
-                return cached
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
         payload = bytes(loader())
-        with self._lock:
-            cached = self._items.get(key)
-            if cached is not None:
-                self._items.move_to_end(key)
-                return cached
-            self._items[key] = payload
-            self._total_bytes += len(payload)
-            self._evict_locked()
-        return payload
+        return self._cache.put_if_absent(key, payload, len(payload))
 
     def load_kind(self, binary_hash: str, *, kind: str) -> bytes:
         """按图片或表情 hash 读取磁盘字节，并放入全局字节预算。"""
@@ -184,14 +169,6 @@ class VisualByteCache:
             f"{kind}:{normalized_hash}",
             lambda: _read_stored_visual_bytes(normalized_hash, kind=kind),
         )
-
-    def _evict_locked(self) -> None:
-        while self._total_bytes > self.max_bytes and len(self._items) > 1:
-            _key, oldest = self._items.popitem(last=False)
-            self._total_bytes -= len(oldest)
-        if self._total_bytes > self.max_bytes and self._items:
-            _key, only = self._items.popitem(last=False)
-            self._total_bytes -= len(only)
 
 
 def _read_stored_visual_bytes(binary_hash: str, *, kind: str) -> bytes:

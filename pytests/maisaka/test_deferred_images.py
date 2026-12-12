@@ -11,6 +11,7 @@ import base64
 import pytest
 
 from src.chat.message_receive.chat_manager import BotChatSession
+from src.common.image_cache import ImagePayloadCache
 from src.common.data_models.message_component_data_model import (
     EmojiComponent,
     ImageComponent,
@@ -279,6 +280,15 @@ def test_image_quality_resizes_cached_context_without_changing_source(mode):
     text_item = context.build_context_items_from_history_entry(entry, enable_visual_message=False, max_image_side=512)[0]
     assert not any(isinstance(part, ContextImagePart) for part in _parts(text_item))
     assert context.get_item_text(text_item) == "image description"
+
+
+def test_transcoded_payload_over_budget_is_still_returned(monkeypatch: pytest.MonkeyPatch):
+    data = image_bytes("PNG")
+    cache = ImagePayloadCache(max_bytes=8, max_entries=16)
+    monkeypatch.setattr(context, "_transcoded_image_cache", cache)
+    expected = context._transcode_first_frame_for_context(data, 4)
+    assert context._encode_image_for_context(data, "png", 4) == expected
+    assert cache.total_bytes == 0
 
 
 def test_image_quality_keeps_small_supported_images_unchanged():

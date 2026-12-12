@@ -1,10 +1,8 @@
 """模型请求图片的尺寸限制与长截图分段。"""
 
-from collections import OrderedDict
 from dataclasses import replace
 from io import BytesIO
-from threading import Lock
-from typing import List, Tuple
+from typing import Iterator, List, Tuple
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -14,6 +12,7 @@ import hashlib
 import math
 import struct
 
+from src.common.image_cache import ImagePayloadCache
 from src.common.logger import get_logger
 from src.llm_models.payload_content.context_item import (
     AssistantMessageItem,
@@ -30,12 +29,12 @@ MODEL_IMAGE_SPLIT_RATIO = 3
 MODEL_IMAGE_OVERLAP = 24
 MODEL_IMAGE_MAX_SEGMENTS = 16
 _IMAGE_HEADER_B64_CHARS = 512
-_IMAGE_PART_CACHE_MAX = 128
 _IMAGE_OMITTED_TEXT = "[图片因模型数量限制已省略]"
 _PASSTHROUGH_FORMATS = {"jpeg", "png", "webp"}
 _ImageCacheKey = Tuple[str, str, int, int, int]
-_image_part_cache: "OrderedDict[_ImageCacheKey, Tuple[ContextImagePart, ...]]" = OrderedDict()
-_image_part_cache_lock = Lock()
+_image_part_cache = ImagePayloadCache[_ImageCacheKey, Tuple[ContextImagePart, ...]](
+    max_bytes=32 * 1024 * 1024, max_entries=128,
+)
 logger = get_logger("model_image_normalizer")
 
 
@@ -51,22 +50,9 @@ def _fast_digest(image_base64: str) -> str:
     return hashlib.blake2b(image_base64.encode("utf-8"), digest_size=16).hexdigest()
 
 
-def _cache_get(key: _ImageCacheKey) -> List[ContextImagePart] | None:
-    with _image_part_cache_lock:
-        cached = _image_part_cache.get(key)
-        if cached is None:
-            return None
-        _image_part_cache.move_to_end(key)
-        return list(cached)
-
-
 def _cache_put(key: _ImageCacheKey, parts: List[ContextImagePart]) -> List[ContextImagePart]:
-    with _image_part_cache_lock:
-        _image_part_cache[key] = tuple(parts)
-        _image_part_cache.move_to_end(key)
-        while len(_image_part_cache) > _IMAGE_PART_CACHE_MAX:
-            _image_part_cache.popitem(last=False)
-    return parts
+    size = sum(len(part.image_base64) for part in parts)
+    return list(_image_part_cache.put_if_absent(key, tuple(parts), size))
 
 
 def _decode_header_bytes(image_base64: str) -> bytes | None:
@@ -194,6 +180,19 @@ def _png_part_from_frame(frame: Image.Image) -> ContextImagePart:
     return ContextImagePart("png", base64.b64encode(output.getvalue()).decode("ascii"))
 
 
+def _iter_segments(frame: Image.Image, length: int, overlap: int) -> Iterator[Image.Image]:
+    """逐片裁剪后立即编码，避免同时保留所有未压缩切片。"""
+    start = 0
+    long_side = max(frame.size)
+    while start < long_side:
+        end = min(start + length, long_side)
+        box = (0, start, frame.width, end) if frame.height >= frame.width else (start, 0, end, frame.height)
+        yield frame.crop(box)
+        if end == long_side:
+            break
+        start = end - overlap
+
+
 def normalize_image_part(
     part: ContextImagePart,
     max_side: int = MODEL_IMAGE_MAX_SIDE,
@@ -206,42 +205,42 @@ def normalize_image_part(
     """
     if max_segments < 1:
         raise ValueError("max_segments must be positive")
+    header = _peek_image_header(part.image_base64)
+    if header is not None and header[0] in _PASSTHROUGH_FORMATS and _within_limits(
+        header[1], header[2], max_side, min_side
+    ):
+        return [_passthrough_part(part, header[0])]
+
     segment_limit = min(max_segments, MODEL_IMAGE_MAX_SEGMENTS)
     cache_key = (_fast_digest(part.image_base64), part.normalized_image_format, max_side, min_side, segment_limit)
-    cached = _cache_get(cache_key)
+    cached = _image_part_cache.get(cache_key)
     if cached is not None:
-        return cached
-
-    header = _peek_image_header(part.image_base64)
-    if header is not None and header[0] in _PASSTHROUGH_FORMATS and _within_limits(header[1], header[2], max_side, min_side):
-        return _cache_put(cache_key, [_passthrough_part(part, header[0])])
+        return list(cached)
 
     try:
         image_bytes = base64.b64decode(part.image_base64, validate=True)
         image = Image.open(BytesIO(image_bytes))
     except (binascii.Error, ValueError, UnidentifiedImageError, OSError):
         # 无效图片仍交给原有客户端校验逻辑处理，尺寸处理不改变其既有行为。
-        return _cache_put(cache_key, [part])
+        return [part]
 
     with image:
         detected = (image.format or "").upper()
         long_side, short_side = max(image.size), min(image.size)
+        frame: Image.Image = image
         if detected == "GIF" or _is_animated_image(image):
             image.seek(0)
             frame = image.copy()
             if _within_limits(frame.width, frame.height, max_side, min_side):
                 return _cache_put(cache_key, [_png_part_from_frame(frame)])
+        elif detected in {"JPEG", "PNG", "WEBP"} and _within_limits(long_side, short_side, max_side, min_side):
+            return [_passthrough_part(part, detected.lower())]
 
-        if detected in {"JPEG", "PNG", "WEBP"} and _within_limits(long_side, short_side, max_side, min_side):
-            return _cache_put(cache_key, [_passthrough_part(part, detected.lower())])
-
-        image.seek(0)
-        frame = image.copy()
         overlap = min(MODEL_IMAGE_OVERLAP, max_side - 1)
         if long_side <= max_side or long_side / short_side <= MODEL_IMAGE_SPLIT_RATIO:
             scale = min(max(1.0, min_side / short_side), max_side / long_side)
             frame = _resize_image(frame, scale)
-            segments = [frame]
+            segments = iter((frame,))
         else:
             # 先约束短边和最大总长度，再裁剪，避免极长图片生成无界数量的图片。
             max_length = (
@@ -262,15 +261,7 @@ def normalize_image_part(
                     ),
                 ),
             )
-            segments: List[Image.Image] = []
-            start = 0
-            while start < long_side:
-                end = min(start + segment_length, long_side)
-                box = (0, start, frame.width, end) if frame.height >= frame.width else (start, 0, end, frame.height)
-                segments.append(frame.crop(box))
-                if end == long_side:
-                    break
-                start = end - overlap
+            segments = _iter_segments(frame, segment_length, overlap)
 
         normalized_parts: List[ContextImagePart] = []
         image_format = "jpeg" if image.format == "JPEG" else "png"
@@ -283,7 +274,7 @@ def normalize_image_part(
                     segment,
                     border=(0, 0, max(0, min_side - segment.width), max(0, min_side - segment.height)),
                 )
-            if image_format == "jpeg":
+            if image_format == "jpeg" and segment.mode != "RGB":
                 segment = segment.convert("RGB")
             elif segment.mode not in {"RGB", "RGBA", "L", "LA", "P", "I;16"}:
                 segment = segment.convert("RGBA")

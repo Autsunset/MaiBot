@@ -75,6 +75,8 @@ class AvatarService:
         force_refresh: bool = False,
     ) -> AvatarResult:
         platform, target_id = validate_avatar_target(platform, target_id, target_type)
+        if platform == "qq" and target_type == "user" and target_id == "notice":
+            return AvatarResult(status="missing", expires_at=time.time() + AVATAR_NEGATIVE_TTL)
         account_id = account_id.strip()
         scope = scope.strip()
         # 使用完整路由和目标类型作键，避免多账号、群/用户以及特殊字符互相污染缓存。

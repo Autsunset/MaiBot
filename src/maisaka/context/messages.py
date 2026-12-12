@@ -8,12 +8,12 @@ from io import BytesIO
 from typing import Any, Dict, Optional, Sequence, Tuple
 import base64
 import hashlib
-import threading
 import uuid
 
 from PIL import Image as PILImage, ImageOps
 
 from src.chat.message_receive.message import SessionMessage
+from src.common.image_cache import ImagePayloadCache
 from src.common.data_models.message_component_data_model import (
     AtComponent,
     DictComponent,
@@ -50,10 +50,10 @@ FORWARD_PREVIEW_LIMIT = 4
 IMAGE_QUALITY_MAX_SIDE: Dict[str, int] = {"normal": 512, "high": 1024}
 # 图片转码和缩图结果缓存条数；规划器每轮都会重建上下文，缓存可避免同一张图片被反复解码转码。
 TRANSCODED_IMAGE_CACHE_SIZE = 16
-# 以图片字节的 SHA-256 摘要及尺寸限制为键缓存结果，缓存键不长期持有原始图片字节；字典按插入顺序充当 LRU。
-# 上下文也可能在 asyncio.to_thread 的工作线程中构建，读写需加锁。
-_transcoded_image_cache: Dict[Tuple[str, Optional[int]], Tuple[str, str]] = {}
-_transcoded_image_cache_lock = threading.Lock()
+# 以图片字节的 SHA-256 摘要及尺寸限制为键，不长期持有原始图片；跨线程的 LRU 读写由缓存加锁。
+_transcoded_image_cache = ImagePayloadCache[Tuple[str, Optional[int]], Tuple[str, str]](
+    max_bytes=16 * 1024 * 1024, max_entries=TRANSCODED_IMAGE_CACHE_SIZE,
+)
 
 
 def _guess_image_format(image_bytes: bytes) -> Optional[str]:
@@ -104,7 +104,7 @@ def _encode_image_for_context(
     """将图片编码为上下文图片片段可接受的 `(image_format, image_base64)`。
 
     未启用尺寸限制或尺寸未超限时，受支持的格式直接透传原始字节；其余格式取首帧转码为 JPEG（含透明信息时为 PNG）。
-    超限图片等比例缩小，结果按图片摘要和尺寸限制放入容量为 `TRANSCODED_IMAGE_CACHE_SIZE` 的 LRU 缓存。
+    超限图片等比例缩小，结果按图片摘要和尺寸限制放入同时约束载荷大小和条目数的 LRU 缓存。
     """
     if image_format in SUPPORTED_IMAGE_FORMATS:
         if max_side is None:
@@ -115,20 +115,12 @@ def _encode_image_for_context(
 
     image_digest = hashlib.sha256(image_bytes).hexdigest()
     cache_key = (image_digest, max_side)
-    with _transcoded_image_cache_lock:
-        cached_result = _transcoded_image_cache.pop(cache_key, None)
-        if cached_result is not None:
-            # 重新插入到末尾，标记为最近使用。
-            _transcoded_image_cache[cache_key] = cached_result
-            return cached_result
+    cached_result = _transcoded_image_cache.get(cache_key)
+    if cached_result is not None:
+        return cached_result
 
     transcoded_result = _transcode_first_frame_for_context(image_bytes, max_side)
-    with _transcoded_image_cache_lock:
-        _transcoded_image_cache[cache_key] = transcoded_result
-        while len(_transcoded_image_cache) > TRANSCODED_IMAGE_CACHE_SIZE:
-            # 字典按插入顺序迭代，第一个键即最久未使用的条目。
-            _transcoded_image_cache.pop(next(iter(_transcoded_image_cache)))
-    return transcoded_result
+    return _transcoded_image_cache.put_if_absent(cache_key, transcoded_result, len(transcoded_result[1]))
 
 
 def _encode_stored_emoji(component: EmojiComponent, *, limit_emoji_size: bool) -> Tuple[str, str]:

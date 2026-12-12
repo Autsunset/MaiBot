@@ -1,10 +1,13 @@
 from io import BytesIO
 from typing import List, Tuple
+from unittest.mock import Mock
 from PIL import Image
 
 import base64
 import pytest
 
+from src.common.image_cache import ImagePayloadCache
+from src.llm_models import image_normalizer
 from src.llm_models.image_normalizer import normalize_context_images, normalize_image_part
 from src.llm_models.payload_content.context_item import (
     AssistantMessageItem,
@@ -54,10 +57,35 @@ def test_resizing_and_splitting_obey_both_dimensions(size: Tuple[int, int]) -> N
             assert max(image.size) <= 100
 
 
-def test_compliant_picture_preserves_original_bytes() -> None:
+def test_compliant_picture_preserves_original_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     part = picture((60, 80))
+    digest = Mock(side_effect=AssertionError("透传图片不应扫描全部 Base64"))
+    monkeypatch.setattr(image_normalizer, "_fast_digest", digest)
     assert normalize_image_part(part, max_side=100, min_side=32) == [part]
     assert normalize_image_part(part, max_side=100, min_side=32)[0] is part
+    duplicate = ContextImagePart(part.image_format, part.image_base64)
+    assert normalize_image_part(duplicate, max_side=100, min_side=32)[0] is duplicate
+    digest.assert_not_called()
+
+
+def test_segment_cache_counts_all_slices_without_sharing_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = ImagePayloadCache(max_bytes=1024 * 1024, max_entries=2)
+    monkeypatch.setattr(image_normalizer, "_image_part_cache", cache)
+    original = picture((20, 2000))
+    segments = normalize_image_part(original, max_side=100, max_segments=3)
+    assert len(segments) == 3
+    size = sum(len(part.image_base64) for part in segments)
+    assert cache.total_bytes == size
+    expected = segments.copy()
+    segments.clear()
+    assert normalize_image_part(original, max_side=100, max_segments=3) == expected
+    assert cache.total_bytes == size
+    assert len(normalize_image_part(original, max_side=100, max_segments=1)) == 1
+
+    small_cache = ImagePayloadCache(max_bytes=size - 1, max_entries=2)
+    monkeypatch.setattr(image_normalizer, "_image_part_cache", small_cache)
+    assert normalize_image_part(original, max_side=100, max_segments=3) == expected
+    assert small_cache.total_bytes == 0
 
 
 def test_request_limit_keeps_recent_images_and_history_immutable() -> None:

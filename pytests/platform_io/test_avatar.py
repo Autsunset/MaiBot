@@ -27,6 +27,18 @@ def service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+async def test_qq_notice_is_not_a_user_avatar_target(service):
+    instance, query, download = service
+    result = await instance.get_avatar(" QQ ", " notice ", force_refresh=True)
+    assert result.status == "missing" and result.path is None
+    query.assert_not_awaited()
+    download.assert_not_awaited()
+    assert (await instance.get_avatar("custom", "notice")).status == "available"
+    assert (await instance.get_avatar("qq", "123")).status == "available"
+    assert query.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_cache_expiry_force_refresh_and_format_change(service, monkeypatch: pytest.MonkeyPatch):
     instance, query, download = service
     clock = 1000.0

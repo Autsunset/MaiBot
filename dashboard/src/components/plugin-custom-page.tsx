@@ -1,3 +1,4 @@
+import { useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -21,18 +22,27 @@ import { customPageDocument, parseCustomPageRequest } from '@/lib/plugin-custom-
 import { pluginPageFonts, readPluginPageTheme } from '@/lib/plugin-page-theme'
 import type { PluginPageContext, PluginPageFont } from '@/lib/plugin-page-theme'
 import {
-  extensionPath,
+  getCachedCustomPageDocument,
+  getCustomPageDocument,
+  invalidateCustomPageDocuments,
   invokePluginWebUI,
   refreshPluginWebUI,
   uploadPluginWebUI,
 } from '@/lib/plugin-webui'
 import type { CustomPage, WebUIPage } from '@/lib/plugin-webui'
+import { USER_DATA_MIGRATION_ENABLED } from '@/lib/release-features'
 import { prepareUploadImage } from '@/lib/upload-image'
+
+const REQUESTS_PER_SECOND = 60
+const REQUEST_BURST = 600
 
 interface CustomPageProps {
   pluginId: string
   page: CustomPage
   pages: WebUIPage[]
+  embedded?: boolean
+  initialState?: Record<string, string>
+  searchStr?: string
 }
 
 export function PluginCustomPage(props: CustomPageProps) {
@@ -50,15 +60,19 @@ function CustomPageSession({
   pluginId,
   page,
   pages,
+  embedded = false,
+  initialState,
+  searchStr,
   onReload,
 }: CustomPageProps & { onReload: () => void }) {
   const { t, i18n } = useTranslation()
+  const navigate = useNavigate()
   const frame = useRef<HTMLIFrameElement>(null)
   const port = useRef<MessagePort | null>(null)
   const controller = useRef<AbortController | null>(null)
   const loaded = useRef(false)
   const connected = useRef(false)
-  const [pageState] = useState(readPluginPageState)
+  const [pageState] = useState(() => initialState ?? readPluginPageState(searchStr))
   // getRandomValues also works on public HTTP deployments where randomUUID is unavailable.
   const [nonce] = useState(() =>
     Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
@@ -73,41 +87,53 @@ function CustomPageSession({
     dashboardStyle: 'modern',
     styles: '',
   })
-  const [source, setSource] = useState<string | null>(null)
+  const [cachedDocument] = useState(() =>
+    getCachedCustomPageDocument(pluginId, page.id, page.document_revision)
+  )
+  const [source, setSource] = useState<string | null>(() =>
+    cachedDocument !== null ? customPageDocument(cachedDocument, nonce) : null
+  )
   const [height, setHeight] = useState(384)
   const [error, setError] = useState<string | null>(null)
   const [stopped, setStopped] = useState(false)
   const [reloading, setReloading] = useState(false)
   const [confirmation, setConfirmation] = useState<string | null>(null)
   const confirm = useRef<((accepted: boolean) => void) | null>(null)
+  const fillsViewport = page.layout === 'viewport'
+
+  const updateViewport = useCallback(() => {
+    if (!frame.current || !port.current) return
+    const bounds = frame.current.getBoundingClientRect()
+    port.current.postMessage({
+      type: 'viewport',
+      top: Math.max(0, -bounds.top),
+      height: Math.max(1, Math.min(bounds.bottom, window.innerHeight) - Math.max(0, bounds.top)),
+    })
+  }, [])
 
   useEffect(() => {
+    const iframe = frame.current
+    if (!iframe) return
     let scheduled = 0
-    const update = () => {
-      scheduled = 0
-      const bounds = frame.current?.getBoundingClientRect()
-      if (bounds)
-        port.current?.postMessage({
-          type: 'viewport',
-          top: Math.max(0, -bounds.top),
-          height: Math.max(
-            1,
-            Math.min(bounds.bottom, window.innerHeight) - Math.max(0, bounds.top)
-          ),
-        })
-    }
     const schedule = () => {
-      if (!scheduled) scheduled = requestAnimationFrame(update)
+      if (!scheduled) {
+        scheduled = requestAnimationFrame(() => {
+          scheduled = 0
+          updateViewport()
+        })
+      }
     }
-    schedule()
+    const observer = new ResizeObserver(schedule)
+    observer.observe(iframe)
     window.addEventListener('scroll', schedule, true)
     window.addEventListener('resize', schedule)
     return () => {
+      observer.disconnect()
       cancelAnimationFrame(scheduled)
       window.removeEventListener('scroll', schedule, true)
       window.removeEventListener('resize', schedule)
     }
-  }, [source, height])
+  }, [source, stopped, updateViewport])
 
   useEffect(() => {
     let scheduled = 0
@@ -151,21 +177,16 @@ function CustomPageSession({
   useEffect(() => {
     const operation = new AbortController()
     controller.current = operation
-    const path = [pluginId, page.id].map(encodeURIComponent).join('/')
-    void backendApi
-      .get<{ document: string; revision: string }>(
-        `/api/webui/plugins/runtime/webui/${path}/document`,
-        { signal: operation.signal }
-      )
-      .then((result) => {
-        if (operation.signal.aborted) return
-        if (result.revision !== page.document_revision)
-          throw new Error('Page changed; refresh the plugin registry')
-        setSource(customPageDocument(result.document, nonce))
-      })
-      .catch((error) => {
-        if (!operation.signal.aborted) setError(String(error))
-      })
+    if (cachedDocument === null) {
+      void getCustomPageDocument(pluginId, page.id, page.document_revision, operation.signal)
+        .then((document) => {
+          if (operation.signal.aborted) return
+          setSource(customPageDocument(document, nonce))
+        })
+        .catch((error) => {
+          if (!operation.signal.aborted) setError(String(error))
+        })
+    }
     return () => {
       operation.abort()
       port.current?.close()
@@ -173,7 +194,7 @@ function CustomPageSession({
       confirm.current?.(false)
       confirm.current = null
     }
-  }, [pluginId, page.id, page.document_revision, nonce])
+  }, [cachedDocument, pluginId, page.id, page.document_revision, nonce])
 
   const reload = async () => {
     setReloading(true)
@@ -183,6 +204,7 @@ function CustomPageSession({
         `/api/webui/plugins/runtime/webui/${encodeURIComponent(pluginId)}/reload`,
         {}
       )
+      invalidateCustomPageDocuments(pluginId)
       await refreshPluginWebUI(true)
       onReload()
     } catch (error) {
@@ -211,7 +233,7 @@ function CustomPageSession({
     port.current = channel.port1
     const signal = controller.current.signal
     let inflight = 0
-    let tokens = 200
+    let tokens = REQUEST_BURST
     let refill = performance.now()
     let layoutTokens = 100
     let layoutRefill = refill
@@ -237,12 +259,16 @@ function CustomPageSession({
         }
         return
       }
-      tokens = Math.min(200, tokens + (now - refill) / 50)
+      tokens = Math.min(REQUEST_BURST, tokens + ((now - refill) * REQUESTS_PER_SECOND) / 1000)
       refill = now
-      // Allow bursts of 200 messages and sustain 20 per second for batch uploads.
       // Flooding closes this page's bridge instead of growing a queue in the host.
       if (tokens < 1) {
-        stop(t('pluginWebUI.customStopRequestRate'))
+        stop(
+          t('pluginWebUI.customStopRequestRate', {
+            rate: REQUESTS_PER_SECOND,
+            burst: REQUEST_BURST,
+          })
+        )
         return
       }
       tokens -= 1
@@ -271,9 +297,34 @@ function CustomPageSession({
           if (request.kind === 'navigate') {
             if (!pages.some((target) => target.id === request.name))
               throw new Error('Page is not declared by this plugin')
-            const state = new URLSearchParams({ state: JSON.stringify(request.args) })
+            if (
+              USER_DATA_MIGRATION_ENABLED &&
+              pluginId === 'Mai-with-u.qq-adapter' &&
+              request.name === 'group-mappings' &&
+              request.args.view === 'injection'
+            ) {
+              channel.port1.postMessage({ id, result: null })
+              void navigate({
+                to: '/data-transfer',
+                search: {
+                  tab: 'user-migration',
+                  ...(typeof request.args.source === 'string'
+                    ? { source: request.args.source }
+                    : {}),
+                  ...(typeof request.args.target === 'string'
+                    ? { target: request.args.target }
+                    : {}),
+                  ...(request.args.fromMapping === true ? { fromMapping: true } : {}),
+                },
+              })
+              return
+            }
             channel.port1.postMessage({ id, result: null })
-            window.location.assign(`${extensionPath(pluginId, request.name)}?${state}`)
+            void navigate({
+              to: '/extensions/$pluginId/$pageId',
+              params: { pluginId, pageId: request.name },
+              search: Object.keys(request.args).length ? { state: request.args } : {},
+            })
             return
           }
           const binding =
@@ -352,7 +403,8 @@ function CustomPageSession({
       '*',
       [channel.port2]
     )
-  }, [page, pages, pageState, pluginId, stop, t])
+    updateViewport()
+  }, [navigate, page, pages, pageState, pluginId, stop, t, updateViewport])
 
   useEffect(() => {
     if (!source) return
@@ -385,7 +437,10 @@ function CustomPageSession({
   }
 
   return (
-    <div className="space-y-3 p-4">
+    <div
+      data-plugin-viewport={fillsViewport || undefined}
+      className={fillsViewport ? 'flex h-full min-h-0 flex-col gap-3 p-4' : 'space-y-3 p-4'}
+    >
       <div
         ref={probes}
         aria-hidden="true"
@@ -408,25 +463,36 @@ function CustomPageSession({
         <div data-theme-probe="background" className="bg-background" />
         <div data-theme-probe="soft" className="bg-muted" />
       </div>
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold">{page.title}</h1>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            onClick={() => stop(t('pluginWebUI.customStopManual'))}
-            disabled={stopped}
-          >
-            {t('pluginWebUI.customStop')}
-          </Button>
-          <Button variant="outline" onClick={() => void reload()} disabled={reloading}>
-            {t('pluginWebUI.customReload')}
-          </Button>
+      {!embedded && (
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-lg font-semibold">{page.title}</h1>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              onClick={() => stop(t('pluginWebUI.customStopManual'))}
+              disabled={stopped}
+            >
+              {t('pluginWebUI.customStop')}
+            </Button>
+            <Button variant="outline" onClick={() => void reload()} disabled={reloading}>
+              {t('pluginWebUI.customReload')}
+            </Button>
+          </div>
         </div>
-      </div>
-      {page.description && <p className="text-muted-foreground text-sm">{page.description}</p>}
+      )}
+      {!embedded && page.description && (
+        <p className="text-muted-foreground text-sm">{page.description}</p>
+      )}
       {error && (
         <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription>
+            {error}
+            {embedded && (
+              <Button variant="outline" onClick={() => void reload()} disabled={reloading}>
+                重试
+              </Button>
+            )}
+          </AlertDescription>
         </Alert>
       )}
       {!source && !error && !stopped && <p>{t('pluginWebUI.loading')}</p>}
@@ -437,7 +503,7 @@ function CustomPageSession({
           <iframe
             ref={frame}
             title={page.title}
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             referrerPolicy="no-referrer"
             allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
             srcDoc={source}
@@ -445,11 +511,10 @@ function CustomPageSession({
               if (loaded.current) stop(t('pluginWebUI.customStopNavigation'))
               loaded.current = true
             }}
-            style={{
-              height: page.layout === 'viewport' ? 'calc(100dvh - 12rem)' : height,
-              minHeight: 384,
-            }}
-            className="block w-full border-0"
+            style={fillsViewport ? undefined : { height, minHeight: 384 }}
+            className={
+              fillsViewport ? 'block min-h-0 w-full flex-1 border-0' : 'block w-full border-0'
+            }
           />
         )
       )}

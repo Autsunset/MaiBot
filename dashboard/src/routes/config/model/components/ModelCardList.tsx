@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { StreamlineIcon } from '@/components/ui/streamline-icon'
 
 import type { ModelInfo } from '../types'
+import { ModelTaskSummary } from './TaskAssignmentBoard'
 
 interface ModelCardListProps {
   /** 当前页显示的模型 (分页后的) */
@@ -24,6 +25,8 @@ interface ModelCardListProps {
   onTest: (modelName: string) => void
   /** 检查模型是否被使用 */
   isModelUsed: (modelName: string) => boolean
+  /** 模型负责的工作名称，和「分工」页对应 */
+  getModelTasks?: (modelName: string) => string[]
   /** 正在测试的模型名称集合 */
   testingModels: Set<string>
   /** 模型测试结果 */
@@ -48,7 +51,8 @@ function getModelTestStatus(result: ModelTestResult | undefined, isTesting: bool
   }
 
   if (result.success) {
-    const isEmbeddingTest = result.test_kind === 'text_embedding' || result.test_kind === 'image_embedding'
+    const isEmbeddingTest =
+      result.test_kind === 'text_embedding' || result.test_kind === 'image_embedding'
     const summary = isEmbeddingTest
       ? `测试通过：嵌入向量正常${result.embedding_dimension ? `（维度 ${result.embedding_dimension}）` : ''}`
       : result.test_kind === 'replyer'
@@ -75,6 +79,7 @@ export const ModelCardList = React.memo(function ModelCardList({
   onDelete,
   onTest,
   isModelUsed,
+  getModelTasks,
   testingModels,
   modelTestResults,
   searchQuery,
@@ -107,16 +112,12 @@ export const ModelCardList = React.memo(function ModelCardList({
                   >
                     {model.name}
                   </h3>
-                  <span
-                    className={`block h-3 w-3 shrink-0 rounded-full border ${
-                      used
-                        ? 'border-green-500 bg-green-500 shadow-[0_0_0_3px_rgba(34,197,94,0.18)]'
-                        : 'border-green-700/40 bg-green-950/20'
-                    }`}
-                    title={used ? '已使用' : '未使用'}
-                    aria-label={used ? '已使用' : '未使用'}
-                  />
                 </div>
+                <ModelTaskSummary
+                  used={used}
+                  tasks={getModelTasks?.(model.name) ?? []}
+                  className="mb-1"
+                />
                 <p
                   className="text-muted-foreground line-clamp-2 text-[11px] leading-snug break-all"
                   title={model.model_identifier}
@@ -129,8 +130,14 @@ export const ModelCardList = React.memo(function ModelCardList({
                   variant="outline"
                   size="icon-sm"
                   onClick={() => onTest(model.name)}
-                  disabled={isTesting}
-                  title="测试模型"
+                  disabled={isTesting || model.model_type === 'asr' || model.model_type === 'tts'}
+                  title={
+                    model.model_type === 'tts'
+                      ? '编辑模型即可试听音色'
+                      : model.model_type === 'asr'
+                        ? '请发送语音消息验证转写'
+                        : '测试模型'
+                  }
                   aria-label={`测试模型 ${model.name}`}
                 >
                   {isTesting ? (
@@ -164,31 +171,42 @@ export const ModelCardList = React.memo(function ModelCardList({
                 <span className="text-muted-foreground text-xs">提供商</span>
                 <p className="truncate font-medium">{model.api_provider}</p>
               </div>
-              <div>
-                <span className="text-muted-foreground text-xs">视觉</span>
-                <p className="flex h-5 items-center">
-                  <span
-                    className={`block h-3 w-3 rounded-full border ${
-                      model.visual
-                        ? 'border-green-500 bg-green-500 shadow-[0_0_0_3px_rgba(34,197,94,0.18)]'
-                        : 'border-green-700/40 bg-green-950/20'
-                    }`}
-                    title={model.visual ? '已启用视觉' : '未启用视觉'}
-                    aria-label={model.visual ? '已启用视觉' : '未启用视觉'}
-                  />
-                </p>
-              </div>
-              <div>
-                <span className="text-muted-foreground text-xs">默认输入价格</span>
-                <p className="font-medium">¥{model.price_in}/M</p>
-              </div>
-              <div>
-                <span className="text-muted-foreground text-xs">默认输出价格</span>
-                <p className="font-medium">¥{model.price_out}/M</p>
-              </div>
+              {model.model_type === 'tts' ? (
+                <div>
+                  <span className="text-muted-foreground text-xs">语音合成</span>
+                  <p className="font-medium">按字符计费</p>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <span className="text-muted-foreground text-xs">视觉</span>
+                    <p className="flex h-5 items-center">
+                      <span
+                        className={`block h-3 w-3 rounded-full border ${
+                          model.visual
+                            ? 'border-green-500 bg-green-500 shadow-[0_0_0_3px_rgba(34,197,94,0.18)]'
+                            : 'border-green-700/40 bg-green-950/20'
+                        }`}
+                        title={model.visual ? '已启用视觉' : '未启用视觉'}
+                        aria-label={model.visual ? '已启用视觉' : '未启用视觉'}
+                      />
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground text-xs">默认输入价格</span>
+                    <p className="font-medium">¥{model.price_in}/M</p>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground text-xs">默认输出价格</span>
+                    <p className="font-medium">¥{model.price_out}/M</p>
+                  </div>
+                </>
+              )}
             </div>
             {!!model.price_periods?.length && (
-              <p className="text-xs text-muted-foreground">{model.price_periods.length} 个价格时段</p>
+              <p className="text-muted-foreground text-xs">
+                {model.price_periods.length} 个价格时段
+              </p>
             )}
           </Card>
         )

@@ -9,16 +9,15 @@ import os
 import re
 import time
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from src.common.paths import get_instance_root
 from src.common.runtime_loop import run_on_main_loop
 from src.platform_io.avatar import avatar_service, validate_avatar_target
-from src.webui.dependencies import require_auth
 from src.webui.routers.chat.service import INTERNAL_CHAT_USER_ID
 
-router = APIRouter(prefix="/avatar", tags=["avatar"], dependencies=[Depends(require_auth)])
+router = APIRouter(prefix="/avatar", tags=["avatar"])
 
 # 浏览器直接复用已下载头像的最长时间；超过后带 ETag 校验，头像未变只返回 304。
 AVATAR_BROWSER_MAX_AGE = 3 * 60 * 60
@@ -203,10 +202,14 @@ async def get_webui_avatar(
     if_none_match: str | None = Header(default=None),
 ):
     """通过统一头像服务读取独立图片；本地上传头像不应用远程过期规则。"""
-    if bool(group_id) == bool(user_id):
+    if group_id and not user_id:
+        target_id = group_id
+        target_type: AvatarTargetType = "group"
+    elif user_id and not group_id:
+        target_id = user_id
+        target_type = "user"
+    else:
         raise HTTPException(status_code=400, detail="必须且只能指定 user_id 或 group_id")
-    target_id = group_id if group_id else user_id
-    target_type = "group" if group_id else "user"
     try:
         normalized_platform, target_id = validate_avatar_target(platform, target_id, target_type)
     except ValueError as exc:
@@ -233,6 +236,8 @@ async def get_webui_avatar(
         if result.status != "available":
             return _no_avatar_response(result.status, "private, max-age=300")
         cache_path = result.path
+        if cache_path is None:
+            raise HTTPException(status_code=502, detail="头像获取失败：缺少文件路径")
         # 浏览器缓存不能超过服务端剩余有效期，强制刷新响应不允许复用。
         max_age = max(0, min(AVATAR_BROWSER_MAX_AGE, int(result.expires_at - time.time())))
         cache_control = "private, no-store" if force_refresh else f"private, max-age={max_age}"

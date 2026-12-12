@@ -109,7 +109,7 @@ vi.mock('@/components/ui/select', () => ({
 
 function makePlugin(
   id: string,
-  overrides: Omit<Partial<PluginInfo>, 'manifest'> & { manifest?: Partial<PluginManifest> } = {},
+  overrides: Omit<Partial<PluginInfo>, 'manifest'> & { manifest?: Partial<PluginManifest> } = {}
 ): PluginInfo {
   const { manifest: manifestOverrides, ...pluginOverrides } = overrides
   return {
@@ -142,7 +142,7 @@ function makePlugin(
 
 function makeProgress(
   pluginId: string,
-  overrides: Partial<PluginLoadProgress> = {},
+  overrides: Partial<PluginLoadProgress> = {}
 ): PluginLoadProgress {
   return {
     operation: 'install',
@@ -167,12 +167,13 @@ describe('InstallDialog 确认安装', () => {
     const onOpenChange = vi.fn()
     render(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={makePlugin('alpha')}
         loadProgress={null}
         onOpenChange={onOpenChange}
         onInstall={onInstall}
-      />,
+      />
     )
 
     expect(screen.getByText('安装插件')).toBeInTheDocument()
@@ -194,6 +195,7 @@ describe('InstallDialog 确认安装', () => {
     const onInstall = vi.fn()
     render(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={makePlugin('alpha', {
           manifest: { author: '字符串作者' as unknown as PluginManifest['author'] },
@@ -201,7 +203,7 @@ describe('InstallDialog 确认安装', () => {
         loadProgress={null}
         onOpenChange={vi.fn()}
         onInstall={onInstall}
-      />,
+      />
     )
 
     expect(screen.getByText('作者: 字符串作者')).toBeInTheDocument()
@@ -231,12 +233,13 @@ describe('InstallDialog 安装失败与进行中', () => {
     const plugin = makePlugin('alpha')
     const { rerender } = render(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={plugin}
         loadProgress={makeProgress('alpha', { stage: 'error', error: '仓库不存在' })}
         onOpenChange={onOpenChange}
         onInstall={vi.fn()}
-      />,
+      />
     )
 
     expect(screen.getByText('安装失败')).toBeInTheDocument()
@@ -250,12 +253,13 @@ describe('InstallDialog 安装失败与进行中', () => {
 
     rerender(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={plugin}
         loadProgress={makeProgress('alpha', { stage: 'error', error: undefined, message: '' })}
         onOpenChange={onOpenChange}
         onInstall={vi.fn()}
-      />,
+      />
     )
     expect(screen.getByText('操作失败')).toBeInTheDocument()
   })
@@ -266,6 +270,7 @@ describe('InstallDialog 安装失败与进行中', () => {
     const plugin = makePlugin('alpha')
     const { rerender } = render(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={plugin}
         loadProgress={makeProgress('alpha', {
@@ -276,7 +281,7 @@ describe('InstallDialog 安装失败与进行中', () => {
         })}
         onOpenChange={onOpenChange}
         onInstall={vi.fn()}
-      />,
+      />
     )
 
     expect(screen.getByText('正在安装')).toBeInTheDocument()
@@ -290,12 +295,17 @@ describe('InstallDialog 安装失败与进行中', () => {
 
     rerender(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={plugin}
-        loadProgress={makeProgress('alpha', { stage: 'success', progress: 100, message: '安装成功' })}
+        loadProgress={makeProgress('alpha', {
+          stage: 'success',
+          progress: 100,
+          message: '安装成功',
+        })}
         onOpenChange={onOpenChange}
         onInstall={vi.fn()}
-      />,
+      />
     )
     expect(screen.getByText('安装完成')).toBeInTheDocument()
     expect(screen.getByText('100%')).toBeInTheDocument()
@@ -307,12 +317,13 @@ describe('InstallDialog 安装失败与进行中', () => {
     const plugin = makePlugin('alpha')
     const { rerender } = render(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={plugin}
         loadProgress={makeProgress('beta', { stage: 'error', error: '别人失败了' })}
         onOpenChange={vi.fn()}
         onInstall={vi.fn()}
-      />,
+      />
     )
     expect(screen.queryByText('安装失败')).not.toBeInTheDocument()
     expect(screen.queryByText('别人失败了')).not.toBeInTheDocument()
@@ -320,6 +331,7 @@ describe('InstallDialog 安装失败与进行中', () => {
 
     rerender(
       <InstallDialog
+        onDependenciesChanged={vi.fn()}
         open
         plugin={plugin}
         loadProgress={makeProgress('alpha', {
@@ -329,7 +341,7 @@ describe('InstallDialog 安装失败与进行中', () => {
         })}
         onOpenChange={vi.fn()}
         onInstall={vi.fn()}
-      />,
+      />
     )
     expect(screen.queryByText('更新失败不应出现')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '安装' })).toBeEnabled()

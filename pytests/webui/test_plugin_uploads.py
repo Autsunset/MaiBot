@@ -1,6 +1,7 @@
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from typing import Any, Dict
 from unittest.mock import AsyncMock
 
 import asyncio
@@ -9,13 +10,13 @@ import time
 
 import pytest
 from PIL import Image
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from src.plugin_runtime import upload_store as storage
 from src.plugin_runtime.host.api_registry import APIRegistry
-from src.plugin_runtime.webui_schema import WebUIExtension
+from src.plugin_runtime.webui_schema import CustomPage, WebUIExtension
 from src.webui.routers.plugin import webui_extensions as routes
 
 
@@ -32,7 +33,7 @@ def test_supported_static_formats(format, suffix):
     assert storage.validate_image(buffer.getvalue()) == suffix
 
 
-def declaration():
+def declaration() -> Dict[str, Any]:
     return dict(
         required_capabilities=["custom_pages", "image_upload"],
         pages=[
@@ -51,7 +52,9 @@ def declaration():
 
 def test_image_upload_binding_constraints():
     raw = declaration()
-    assert WebUIExtension.model_validate(raw).pages[0].uploads["library"].action == "add"
+    page = WebUIExtension.model_validate(raw).pages[0]
+    assert isinstance(page, CustomPage)
+    assert page.uploads["library"].action == "add"
     raw["required_capabilities"].remove("image_upload")
     with pytest.raises(ValidationError):
         WebUIExtension.model_validate(raw)
@@ -61,7 +64,9 @@ def test_image_upload_binding_constraints():
         WebUIExtension.model_validate(raw)
     raw = declaration()
     raw["pages"][0]["actions"]["add"]["confirmation"] = "Confirm?"
-    assert WebUIExtension.model_validate(raw).pages[0].actions["add"].confirmation == "Confirm?"
+    confirmed = WebUIExtension.model_validate(raw).pages[0]
+    assert isinstance(confirmed, CustomPage)
+    assert confirmed.actions["add"].confirmation == "Confirm?"
 
 
 def test_token_ownership_expiry_and_single_claim(tmp_path, monkeypatch):
@@ -109,11 +114,6 @@ def test_authenticated_multipart_and_owner_binding(tmp_path, monkeypatch):
     store = storage.UploadStore(tmp_path / "stage")
     monkeypatch.setattr(routes, "upload_store", lambda: store)
 
-    def auth(token):
-        if token != "valid":
-            raise HTTPException(401)
-
-    monkeypatch.setattr(routes, "require_plugin_token", auth)
     extension = WebUIExtension.model_validate(declaration())
     registry = APIRegistry()
     registry.register_api("add", "test.plugin", {"handler_name": "add_image"})
@@ -129,8 +129,6 @@ def test_authenticated_multipart_and_owner_binding(tmp_path, monkeypatch):
     app.include_router(routes.router, prefix="/plugins")
     path = "/plugins/runtime/webui/test.plugin/images/uploads/library"
     with TestClient(app) as client:
-        assert client.post(path, files={"file": ("fake.exe", png())}).status_code == 401
-        client.cookies.set("maibot_session", "valid")
         assert (
             client.post(
                 path.replace("/uploads/library", "/uploads/undeclared"), files={"file": ("x.png", png())}
@@ -159,7 +157,6 @@ def test_authenticated_multipart_and_owner_binding(tmp_path, monkeypatch):
 def test_upload_admission_happens_before_multipart_parsing(monkeypatch):
     budget = storage.UploadBudget()
     monkeypatch.setattr(routes, "upload_budget", budget)
-    monkeypatch.setattr(routes, "require_plugin_token", lambda _token: "valid")
     monkeypatch.setattr(routes, "_authorize_upload", AsyncMock())
     app = FastAPI()
     app.include_router(routes.router, prefix="/plugins")

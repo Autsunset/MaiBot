@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Callable, Protocol, cast
 from unittest.mock import AsyncMock
 
 import asyncio
@@ -6,12 +7,22 @@ import time
 
 import pytest
 
+from src.chat.message_receive.message import SessionMessage
+from src.maisaka.context.messages import ToolResultMessage
 from src.maisaka.reasoning_engine import MaisakaReasoningEngine
 from src.maisaka.runtime import MaisakaHeartFlowChatting
+from src.maisaka.scenes.private.scheduling import PrivateTurnScheduler
+
+
+class _CooldownStub(Protocol):
+    _clear_focus_cooldown_wakeup_scheduled: Callable[[], None]
 
 
 def _build_runtime_stub() -> MaisakaHeartFlowChatting:
     runtime = object.__new__(MaisakaHeartFlowChatting)
+    runtime._message_turn_scheduler = PrivateTurnScheduler(runtime)
+    runtime.message_cache = []
+    runtime._last_processed_index = 0
     runtime._agent_state = runtime._STATE_RUNNING
     runtime._pending_wait_tool_call_id = None
     runtime._pending_wait_logical_turn_id = None
@@ -41,6 +52,7 @@ def test_wait_pause_resume_completes_original_logical_turn() -> None:
     engine._runtime = runtime
     completed = engine._build_wait_completed_message(has_new_messages=True)
 
+    assert isinstance(completed, ToolResultMessage)
     assert completed.tool_call_id == "wait-call-1"
     assert completed.logical_turn_id == "turn-wait-1"
     assert completed.timestamp <= datetime.now()
@@ -53,6 +65,30 @@ def test_wait_requires_registered_call_and_turn() -> None:
         runtime._enter_wait_state(tool_call_id="wait-call-1", logical_turn_id=None)
     with pytest.raises(RuntimeError, match="不存在可补齐"):
         runtime._consume_pending_wait_state()
+
+
+@pytest.mark.asyncio
+async def test_timed_wait_wakes_thinking_without_new_messages() -> None:
+    runtime = _build_runtime_stub()
+    runtime._running = True
+    runtime.log_prefix = "test"
+    runtime._enter_wait_state(tool_call_id="wait-call", logical_turn_id="turn-wait")
+
+    await runtime._schedule_wait_timeout(seconds=0, tool_call_id="wait-call")
+
+    runtime._is_reply_frequency_silent = lambda: False
+    runtime._chat_history = []
+    runtime.message_cache = [cast(SessionMessage, object())]
+    runtime._last_processed_index = 1
+    engine = object.__new__(MaisakaReasoningEngine)
+    engine._runtime = runtime
+    context = await engine._prepare_turn_start_context(runtime._internal_turn_queue.get_nowait())
+    assert context.timeout_triggered
+    assert runtime._agent_state == runtime._STATE_RUNNING
+    completed = runtime._chat_history[-1]
+    assert isinstance(completed, ToolResultMessage)
+    assert completed.tool_call_id == "wait-call"
+    assert completed.logical_turn_id == "turn-wait"
 
 
 def test_proactive_switch_trigger_carries_source_logical_turn() -> None:
@@ -77,7 +113,7 @@ async def test_queued_proactive_turn_resumes_wait_entered_after_enqueue() -> Non
     runtime._enter_wait_state(tool_call_id="wait-call", logical_turn_id="turn-wait")
     runtime._is_reply_frequency_silent = lambda: False
     runtime._has_pending_messages = lambda: False
-    runtime._clear_focus_cooldown_wakeup_scheduled = lambda: None
+    cast(_CooldownStub, runtime)._clear_focus_cooldown_wakeup_scheduled = lambda: None
     runtime.restore_proactive_user_context = AsyncMock()
     runtime._chat_history = []
     engine = object.__new__(MaisakaReasoningEngine)
@@ -88,6 +124,8 @@ async def test_queued_proactive_turn_resumes_wait_entered_after_enqueue() -> Non
 
     assert context.trigger_message is trigger
     assert context.logical_turn_id == "turn-wait"
-    assert runtime._chat_history[0].tool_call_id == "wait-call"
+    resumed = runtime._chat_history[0]
+    assert isinstance(resumed, ToolResultMessage)
+    assert resumed.tool_call_id == "wait-call"
     assert runtime._get_pending_wait_tool_call_ids() == set()
     assert runtime._agent_state == runtime._STATE_RUNNING

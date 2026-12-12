@@ -17,6 +17,7 @@ from openai import APITimeoutError
 from rich.traceback import install
 
 from src.common.logger import get_logger
+from src.common.exceptions import OperationAbortedError
 from src.common.data_models.llm_service_data_models import (
     LLMAudioTranscriptionResult,
     LLMEmbeddingResult,
@@ -71,6 +72,7 @@ from src.services.model_task_usage_service import track_model_task_usage
 
 from .request_admission import ModelQueueFullError, ModelQueueTimeoutError, model_request_admission
 from .request_timing import summarize_request_timing
+from .text_tool_call import normalize_text_tool_response
 
 install(extra_lines=3)
 
@@ -344,6 +346,7 @@ class LLMOrchestrator:
         max_tokens: Optional[int] = None,
         interrupt_flag: asyncio.Event | None = None,
         session_id: str = "",
+        model_name: Optional[str] = None,
     ) -> LLMResponseResult:
         """为图像生成响应。
 
@@ -372,6 +375,7 @@ class LLMOrchestrator:
         execution_result = await self._execute_request(
             request_type=RequestType.RESPONSE,
             context_factory=context_factory,
+            model_name=model_name,
             temperature=temperature,
             max_tokens=max_tokens,
             interrupt_flag=interrupt_flag,
@@ -1097,6 +1101,7 @@ class LLMOrchestrator:
                 ):
                     if isinstance(active_request, ResponseRequest):
                         response = await client.get_response(active_request)
+                        await asyncio.to_thread(normalize_text_tool_response, response, active_request)
                     elif isinstance(active_request, EmbeddingRequest):
                         response = await client.get_embedding(active_request)
                     elif isinstance(active_request, ImageEmbeddingRequest):
@@ -1108,7 +1113,8 @@ class LLMOrchestrator:
                     request=active_request,
                     response=response,
                 )
-                await asyncio.to_thread(mark_request_succeeded, active_request, response)
+                if active_request.trace_context is not None and active_request.trace_context.snapshot_path:
+                    await asyncio.to_thread(mark_request_succeeded, active_request, response)
                 if isinstance(active_request, ResponseRequest) and self.request_type in {
                     "maisaka.planner", "maisaka.context_compaction",
                 }:
@@ -1224,26 +1230,34 @@ class LLMOrchestrator:
 
                 # 特殊处理413，尝试压缩
                 data_uri_limit_bytes = self._extract_data_uri_limit_bytes(e)
-                if data_uri_limit_bytes is not None and can_retry_with_compression:
+                if (
+                    data_uri_limit_bytes is not None
+                    and can_retry_with_compression
+                    and isinstance(active_request, ResponseRequest)
+                ):
                     target_size = self._build_data_uri_retry_target_size(data_uri_limit_bytes)
                     logger.warning(
                         f"任务 '{task_display}' 的模型 '{model_info.name}' 返回 data URI 图片过大错误，"
                         f"检测到单项上限 {data_uri_limit_bytes} 字节，尝试压缩图片后重试..."
                     )
-                    compressed_messages = compress_messages(
+                    compressed_messages = await asyncio.to_thread(
+                        compress_messages,
                         active_request.context_items,
-                        img_target_size=target_size,
+                        target_size,
                     )
                     active_request = active_request.copy_with(context_items=compressed_messages)
                     await asyncio.to_thread(update_failed_request_attempt, e, status="retrying")
                     continue
 
-                if e.status_code == 413 and can_retry_with_compression:
+                if e.status_code == 413 and can_retry_with_compression and isinstance(active_request, ResponseRequest):
                     logger.warning(
                         f"任务 '{task_display}' 的模型 '{model_info.name}' 返回413请求体过大，尝试压缩后重试..."
                     )
                     # 压缩消息本身不消耗重试次数
-                    compressed_messages = compress_messages(active_request.context_items)
+                    compressed_messages = await asyncio.to_thread(
+                        compress_messages,
+                        active_request.context_items,
+                    )
                     active_request = active_request.copy_with(context_items=compressed_messages)
                     await asyncio.to_thread(update_failed_request_attempt, e, status="retrying")
                     continue
@@ -1461,6 +1475,7 @@ class LLMOrchestrator:
             last_model_name = model_info.name
             trace_context.model_attempt = 0
             context_items: List[ContextItem] = []
+            request: ClientRequest | None = None
             try:
                 if context_factory:
                     parameter_count = len(inspect.signature(context_factory).parameters)
@@ -1475,12 +1490,18 @@ class LLMOrchestrator:
                 if request_type == RequestType.RESPONSE and context_items:
                     # Start each model attempt from the factory's unchanged history.
                     image_limit = get_request_image_limit(api_provider.base_url, model_info.model_identifier)
+                    if model_info.max_images:
+                        image_limit = min(image_limit, model_info.max_images) if image_limit else model_info.max_images
                     removed_before = 0
                     if image_limit is not None:
                         context_items, removed_before = limit_context_images(context_items, image_limit)
                     # 图片解码、缩放及切图在线程池执行，避免阻塞 Bot 或 WebUI 事件循环。
                     context_items = await asyncio.to_thread(
-                        normalize_context_images, context_items, max_images=image_limit,
+                        normalize_context_images,
+                        context_items,
+                        max_images=image_limit or 0,
+                        max_side=model_info.image_max_side,
+                        min_side=model_info.image_min_side,
                     )
                     if image_limit is not None:
                         # Long screenshots can create additional image segments.
@@ -1531,7 +1552,7 @@ class LLMOrchestrator:
                     request_started_at=datetime.fromtimestamp(trace_context.current_attempt_started_at),
                 )
 
-            except (ReqAbortException, asyncio.CancelledError) as e:
+            except (OperationAbortedError, asyncio.CancelledError) as e:
                 self._record_request_timing(trace_context, timing_started, status="cancelled")
                 self._adjust_model_usage(model_info.name, usage_penalty_delta=-1)
                 if self.request_type.startswith("maisaka."):
@@ -1542,6 +1563,8 @@ class LLMOrchestrator:
 
             except ModelAttemptFailed as e:
                 last_exception = e.original_exception or e
+                if request is None:
+                    raise
                 if not has_request_snapshot(last_exception):
                     snapshot_path = await asyncio.to_thread(
                         save_failed_request_snapshot,

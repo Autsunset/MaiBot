@@ -215,7 +215,7 @@ export class LogWebSocketManager {
         return
       }
 
-      await unifiedWsClient.subscribe('logs', 'main', { replay: 100 })
+      await unifiedWsClient.subscribe('logs', 'main', { replay: this.getMaxCacheSize() })
       if (this.logCallbacks.size === 0) {
         await unifiedWsClient.unsubscribe('logs', 'main')
         return
@@ -310,6 +310,15 @@ export class LogWebSocketManager {
 
   clearLogs(): void {
     this.logCache.clear()
+    this.cancelLogNotification()
+    this.notifyLogChange()
+  }
+
+  /** 将撤销快照合并回缓存前列，保留撤销窗口期间新到达的实时日志。 */
+  restoreLogs(entries: LogEntry[]): void {
+    if (entries.length === 0) return
+    const current = this.getAllLogs()
+    this.replaceLogs([...entries, ...current])
     this.cancelLogNotification()
     this.notifyLogChange()
   }

@@ -64,6 +64,45 @@ def _build_output_history(
     return list(build_model_output_context_messages(output_items))
 
 
+def _function_output(message: ContextItem) -> FunctionCallOutputItem:
+    if not isinstance(message, FunctionCallOutputItem):
+        raise AssertionError(f"期望工具结果，实际是 {type(message).__name__}")
+    return message
+
+
+def _user_roles(messages: List[ContextItem]) -> List[RoleType]:
+    roles: List[RoleType] = []
+    for message in messages:
+        if not isinstance(message, UserMessageItem):
+            raise AssertionError(f"期望用户消息，实际是 {type(message).__name__}")
+        roles.append(message.role)
+    return roles
+
+
+def test_tool_directory_stays_before_history_and_dynamic_injections() -> None:
+    service = MaisakaChatLoopService(chat_system_prompt="system")
+    history: List[LLMContextMessage] = [ReferenceMessage(content="聊天历史", timestamp=datetime(2025, 1, 1, 12, 0, 0))]
+    directory = "<system-reminder>折叠工具目录</system-reminder>"
+    first, count = service._build_request_messages(
+        history,
+        enable_visual_message=False,
+        deferred_tools_reminder=directory,
+        injected_user_messages=["本轮记忆"],
+    )
+    second, _ = service._build_request_messages(
+        [*history, ReferenceMessage(content="新增消息", timestamp=datetime(2025, 1, 1, 12, 1, 0))],
+        enable_visual_message=False,
+        deferred_tools_reminder=directory,
+        injected_user_messages=["下轮记忆"],
+    )
+    assert get_item_text(first[0]) == get_item_text(second[0])
+    assert directory in get_item_text(first[0])
+    assert "聊天历史" in get_item_text(first[1])
+    assert "本轮记忆" in get_item_text(first[2])
+    assert count == 1
+    assert all(directory not in get_item_text(item) for item in first[1:])
+
+
 def test_application_history_envelope_keeps_one_stable_item_identity() -> None:
     reference = ReferenceMessage(content="长期参考", timestamp=datetime(2025, 1, 1, 12, 0, 0))
     tool_result = ToolResultMessage(
@@ -120,7 +159,7 @@ def test_day_boundary_is_deferred_until_after_tool_result() -> None:
         UserMessageItem,
         UserMessageItem,
     ]
-    assert messages[3].call_id == "call_emoji"
+    assert _function_output(messages[3]).call_id == "call_emoji"
     assert get_item_text(messages[4]) == "时间：2026-07-21 00:00:01"
     assert get_item_text(messages[5]) == "[参考消息]\n工具后的普通消息"
 
@@ -164,7 +203,7 @@ def test_day_boundary_is_deferred_until_after_all_tool_results() -> None:
         FunctionCallOutputItem,
         UserMessageItem,
     ]
-    assert [message.call_id for message in messages[4:6]] == ["call_first", "call_second"]
+    assert [_function_output(message).call_id for message in messages[4:6]] == ["call_first", "call_second"]
     assert get_item_text(messages[6]) == "时间：2026-07-21 00:00:01"
 
 
@@ -184,7 +223,7 @@ def test_day_boundary_stays_before_regular_context_message() -> None:
 
     messages = _build_history_messages(history)
 
-    assert [message.role for message in messages] == [RoleType.User, RoleType.User, RoleType.User]
+    assert _user_roles(messages) == [RoleType.User, RoleType.User, RoleType.User]
     assert get_item_text(messages[1]) == "时间：2026-07-21 00:00:01"
     assert get_item_text(messages[2]) == "[参考消息]\n跨日后消息"
 

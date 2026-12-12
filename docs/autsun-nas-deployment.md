@@ -3,7 +3,29 @@
 The development source is this fork. Do not develop by copying replacement
 modules into the running NAS container.
 
-## Image construction
+## Upgrading from 1.3.19 to 1.4.11
+
+The old `deploy/Dockerfile.autsun` is for 1.3.19 only. Use the root
+Dockerfile for a clean rebuild. An offline upgrade may reuse the verified
+Python 3.13 / Playwright 1.58 system layer, but must replace the old source
+tree, install the new runtime requirements including the matching dashboard
+wheel, check installed dependencies and expose the bundled ffmpeg binary.
+
+Persist `./data/MaiMBot-host:/MaiMBot/host` and `./data/MaiMBot-bots:/MaiMBot/bots`
+in addition to the existing core mounts. The host adopts the original bot in
+place. Its registry, WebUI settings and shared model catalog must survive
+container replacement. In an isolated copy, call `open_workspace` before
+initializing the bot and point `MAIBOT_SHARED_MODEL_CATALOG` at the trial
+host's `model_catalog.toml`. Compare model definitions and task assignments,
+not just the old model file: the definitions move to that catalog.
+
+Check database integrity and message counts before and after the migration.
+The new jargon schema expands baseline rows into scoped entries, so the total
+number of jargon rows may increase. Keep a stopped-state copy of configuration,
+data, plugin data and Compose together. On rollback restore that matching set
+and isolate the new host directories before trying the upgrade again.
+
+## Image construction (1.3.19 only)
 
 `deploy/Dockerfile.autsun` layers the fork over the official 1.3.19 runtime
 published from upstream commit

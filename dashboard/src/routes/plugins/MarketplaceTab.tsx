@@ -1,5 +1,8 @@
 import { memo, useMemo, useState } from 'react'
 
+import { isNapcatAdapter } from '@/lib/plugin-info'
+import type { PluginStatsStatus } from '@/lib/plugin-stats'
+
 import type {
   GitStatus,
   MaimaiVersion,
@@ -19,6 +22,7 @@ const LAUNCH_BOOST_WEIGHT = 12
 const LAUNCH_BOOST_FULL_HOURS = 24
 const LAUNCH_BOOST_DECAY_HOURS = 48
 const UPDATE_BOOST_WEIGHT = 3
+const ICON_BOOST_WEIGHT = 0.5
 const UPDATE_BOOST_WINDOW_DAYS = 14
 const GROWTH_BOOST_RANK_LIMIT = 8
 const GROWTH_BOOST_WEIGHT_7D = 1
@@ -38,7 +42,8 @@ interface MarketplaceTabProps {
   sortBy: MarketplaceSortKey
   gitStatus: GitStatus | null
   maimaiVersion: MaimaiVersion | null
-  pluginStats: Record<string, PluginStatsData>
+  pluginStats: Record<string, Partial<PluginStatsData>>
+  statsStatus?: PluginStatsStatus
   /** 排序快照不随本次会话内的点赞变化，避免卡片在点击后当场换位。 */
   sortPluginStats: Record<string, PluginStatsData>
   pluginProgressById: PluginProgressById
@@ -199,7 +204,10 @@ function getGrowthBoost(stats: PluginStatsData | undefined): number {
     if (rank == null || !Number.isInteger(rank) || rank < 1 || rank > GROWTH_BOOST_RANK_LIMIT) {
       return boost
     }
-    return Math.max(boost, ((GROWTH_BOOST_RANK_LIMIT + 1 - rank) / GROWTH_BOOST_RANK_LIMIT) * weight)
+    return Math.max(
+      boost,
+      ((GROWTH_BOOST_RANK_LIMIT + 1 - rank) / GROWTH_BOOST_RANK_LIMIT) * weight
+    )
   }, 0)
 }
 
@@ -229,7 +237,8 @@ function selectSurprisePlugins(
     Math.max(SURPRISE_PLUGIN_COUNT, Math.ceil(plugins.length * 0.3))
   )
 
-  return [...plugins]
+  return plugins
+    .filter((plugin) => !isNapcatAdapter(plugin))
     .sort((left, right) => {
       const freshnessDiff = getPluginFreshness(right) - getPluginFreshness(left)
       if (freshnessDiff !== 0) {
@@ -249,6 +258,7 @@ export const MarketplaceTab = memo(function MarketplaceTab({
   gitStatus,
   maimaiVersion,
   pluginStats,
+  statsStatus = 'ready',
   sortPluginStats,
   pluginProgressById,
   likingPluginIds,
@@ -274,10 +284,9 @@ export const MarketplaceTab = memo(function MarketplaceTab({
 
   // 排序只依赖插件、排序快照和筛选结果，不随点赞、进度或列数变化重算。
   const displayPlugins = useMemo(() => {
+    if (statsStatus !== 'ready' && ['downloads', 'likes', 'rating'].includes(sortBy)) return plugins
     const getPluginStats = (plugin: PluginInfo): PluginStatsData | undefined => {
-      const statsIds = [plugin.manifest?.id, plugin.id].filter((id): id is string => Boolean(id))
-
-      return statsIds.map((id) => sortPluginStats[id]).find(Boolean)
+      return plugin.manifest.id ? sortPluginStats[plugin.manifest.id] : undefined
     }
 
     const getSortValue = (
@@ -296,7 +305,7 @@ export const MarketplaceTab = memo(function MarketplaceTab({
         const likeScore = Math.log10(likes + 1)
         const ratingScore = rating * Math.log10(ratingCount + 2)
 
-        return (
+        const score =
           normalizeScore(downloadScore, scoreBasis.maxDownloadScore, 4) +
           normalizeScore(likeScore, scoreBasis.maxLikeScore, 3) +
           normalizeScore(ratingScore, scoreBasis.maxRatingScore, 2) +
@@ -304,7 +313,11 @@ export const MarketplaceTab = memo(function MarketplaceTab({
           getUpdateBoost(plugin, now) +
           getGrowthBoost(stats) +
           getFreshnessBoost(plugin, scoreBasis.maxMarketplaceOrder, now)
-        )
+        const icon = plugin.manifest.display?.icon
+        const hasIcon =
+          Boolean(icon?.value?.trim()) &&
+          (icon?.type !== 'local' || Boolean(plugin.assets?.icon_64?.trim()))
+        return (isNapcatAdapter(plugin) ? score * 0.05 : score) + (hasIcon ? ICON_BOOST_WEIGHT : 0)
       }
       if (sortBy === 'latest') {
         return getPluginFreshness(plugin)
@@ -334,22 +347,33 @@ export const MarketplaceTab = memo(function MarketplaceTab({
         const stats = getPluginStats(plugin)
         const downloadScore = Math.log10((stats?.downloads ?? plugin.downloads ?? 0) + 1)
         const likeScore = Math.log10((stats?.likes ?? 0) + 1)
-        const ratingScore = (stats?.rating ?? plugin.rating ?? 0) * Math.log10((stats?.rating_count ?? 0) + 2)
+        const ratingScore =
+          (stats?.rating ?? plugin.rating ?? 0) * Math.log10((stats?.rating_count ?? 0) + 2)
         scoreBasis.maxDownloadScore = Math.max(scoreBasis.maxDownloadScore, downloadScore)
         scoreBasis.maxLikeScore = Math.max(scoreBasis.maxLikeScore, likeScore)
         scoreBasis.maxRatingScore = Math.max(scoreBasis.maxRatingScore, ratingScore)
-        scoreBasis.maxMarketplaceOrder = Math.max(scoreBasis.maxMarketplaceOrder, plugin.marketplace_order ?? 0)
+        scoreBasis.maxMarketplaceOrder = Math.max(
+          scoreBasis.maxMarketplaceOrder,
+          plugin.marketplace_order ?? 0
+        )
       }
     }
     // 每个插件只计算一次分数和时间，排序比较时不重复解析版本日期。
-    const sortedPlugins = plugins.map((plugin) => ({
-      plugin,
-      score: getSortValue(plugin, scoreBasis, renderTime),
-      freshness: getPluginFreshness(plugin),
-    })).sort((left, right) =>
-      right.score - left.score || right.freshness - left.freshness
-      || (left.plugin.manifest.name || left.plugin.id).localeCompare(right.plugin.manifest.name || right.plugin.id)
-    ).map(({ plugin }) => plugin)
+    const sortedPlugins = plugins
+      .map((plugin) => ({
+        plugin,
+        score: getSortValue(plugin, scoreBasis, renderTime),
+        freshness: getPluginFreshness(plugin),
+      }))
+      .sort(
+        (left, right) =>
+          right.score - left.score ||
+          right.freshness - left.freshness ||
+          (left.plugin.manifest.name || left.plugin.id).localeCompare(
+            right.plugin.manifest.name || right.plugin.id
+          )
+      )
+      .map(({ plugin }) => plugin)
 
     const surprisePlugins = selectSurprisePlugins(sortedPlugins, sortBy, surpriseSeed)
     const surprisePluginIds = new Set(surprisePlugins.map(getPluginIdentity))
@@ -357,7 +381,7 @@ export const MarketplaceTab = memo(function MarketplaceTab({
       (plugin) => !surprisePluginIds.has(getPluginIdentity(plugin))
     )
     return [...surprisePlugins, ...mainPlugins]
-  }, [plugins, sortBy, sortPluginStats, renderTime, surpriseSeed])
+  }, [plugins, sortBy, sortPluginStats, statsStatus, renderTime, surpriseSeed])
   const isAnyPluginInstalling = Object.values(pluginProgressById).some(
     (progress) => progress.operation === 'install' && progress.stage === 'loading'
   )
@@ -369,6 +393,7 @@ export const MarketplaceTab = memo(function MarketplaceTab({
       gitStatus={gitStatus}
       maimaiVersion={maimaiVersion}
       stats={plugin.manifest?.id ? pluginStats[plugin.manifest.id] : undefined}
+      statsStatus={statsStatus}
       loadProgress={pluginProgressById[plugin.id] ?? null}
       isAnyPluginInstalling={isAnyPluginInstalling}
       isLiking={likingPluginIds.has(plugin.manifest?.id || plugin.id)}
@@ -386,18 +411,21 @@ export const MarketplaceTab = memo(function MarketplaceTab({
 
   return (
     // 卡片始终属于同一个网格，换列、筛选或排序只移动节点，不再按行拆卸重建。
-    // CSS 按容器宽度排布：最小 300px、最多四列；两条 subgrid 轨道保持操作区对齐。
+    // CSS 按容器宽度排布：最小 300px、最多四列；卡片独立布局，避免交互触发整页 subgrid 测量。
     <div
       data-plugin-market-grid="true"
       className="grid gap-x-6 gap-y-8"
-      style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, max(300px, (100% - 72px) / 4)), 1fr))' }}
+      style={{
+        gridTemplateColumns:
+          'repeat(auto-fill, minmax(min(100%, max(300px, (100% - 72px) / 4)), 1fr))',
+      }}
     >
       {displayPlugins.map((plugin) => (
         <div
           key={plugin.id}
-          className="-mx-2 -my-4 row-span-2 grid grid-rows-subgrid gap-y-0 px-2 py-4"
-          // 屏幕外卡片跳过布局和绘制；预留空间让跨边框的榜单标签完整显示。
-          style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 200px' }}
+          className="-mx-2 -my-4 grid min-w-0 px-2 py-4"
+          // 保留跨边框标签与阴影空间；屏幕外跳过布局和绘制，已显示卡片记住实际高度。
+          style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 320px' }}
         >
           {renderPluginCard(plugin)}
         </div>

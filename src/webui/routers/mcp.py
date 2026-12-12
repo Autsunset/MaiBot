@@ -4,17 +4,17 @@ from typing import Any
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
 from src.config.official_configs import MCPServerItemConfig
 from src.mcp_module.config import MCPClientRuntimeConfig, build_mcp_server_runtime_config
 from src.mcp_module.connection import MCPConnection
+from src.mcp_module.manager import resolve_mcp_connect_timeout_seconds
 from src.mcp_module.models import build_tool_annotation
 from src.mcp_module.service import get_mcp_service
-from src.webui.dependencies import require_auth
 
-router = APIRouter(prefix="/mcp", tags=["mcp"], dependencies=[Depends(require_auth)])
+router = APIRouter(prefix="/mcp", tags=["mcp"])
 
 
 class MCPToolPreview(BaseModel):
@@ -59,9 +59,10 @@ async def test_mcp_connection(server: MCPServerItemConfig) -> MCPConnectionTestR
         MCPClientRuntimeConfig(),
         discover_extended_features=False,
     )
-    timeout_seconds = min(
-        30.0,
-        max(5.0, float(validated_server.http_timeout_seconds) + 5.0),
+    timeout_seconds = resolve_mcp_connect_timeout_seconds(
+        validated_server.transport,
+        http_timeout_seconds=validated_server.http_timeout_seconds,
+        read_timeout_seconds=validated_server.read_timeout_seconds,
     )
     try:
         try:

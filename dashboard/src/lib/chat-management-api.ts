@@ -2,6 +2,27 @@ import { backendApi } from '@/lib/http'
 
 export type ChatStreamType = 'group' | 'private'
 
+export interface ChatSchedulingStatus {
+  mode: ChatStreamType | 'focus'
+  configured_frequency: number
+  effective_frequency: number | null
+  adjustment: number | null
+  paused: boolean
+  group_status: {
+    view_probability: number
+    completed_rounds: number | null
+    round_limit: number | null
+    round_debt: number
+    silence: 'unscheduled' | 'scheduled' | 'sampled'
+  } | null
+}
+
+export function getChatSchedulingStatus(sessionId: string) {
+  return backendApi.get<ChatSchedulingStatus>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/scheduling`
+  )
+}
+
 export interface ChatStream {
   id: number | null
   session_id: string
@@ -48,6 +69,7 @@ export interface ChatTalkFrequencyRule {
   type: ChatStreamType | string
   time: string
   value: number
+  enabled: boolean
   value_label: string
   target_priority: number
   time_priority: number | null
@@ -57,7 +79,7 @@ export interface ChatTalkFrequencyRule {
 }
 
 export interface ChatTalkFrequencyDetail {
-  enabled: boolean
+  active_group: string | null
   base_value: number
   base_value_label: string
   effective_value: number
@@ -121,6 +143,7 @@ export interface AdapterPolicyDefaults {
 export type AdapterHostDefaultAction = 'inherit' | 'allow' | 'block'
 
 export interface AdapterHostPolicySection {
+  disabled_ids?: string[]
   default_action: AdapterHostDefaultAction
   allow_ids: string[]
   deny_ids: string[]
@@ -248,6 +271,8 @@ export interface ChatStreamDeleteResult {
 }
 
 interface UpdateTalkFrequencyPayload {
+  active_group?: string | null
+  enabled?: boolean
   previous_time?: string | null
   time: string
   value: number
@@ -349,7 +374,7 @@ export async function updateChatStreamTalkFrequency(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/talk-frequency`,
     {
       body: payload,
-      errorMessage: '保存发言频率失败',
+      errorMessage: '保存查看频率失败',
     }
   )
   if (!result.detail) {
@@ -377,13 +402,14 @@ export async function updateChatStreamPrivateReplyPause(
 
 export async function deleteChatStreamTalkFrequency(
   sessionId: string,
-  time: string
+  time: string,
+  activeGroup?: string | null
 ): Promise<ChatStreamDetail> {
   const result = await backendApi.delete<ChatStreamDetailResponse>(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}/talk-frequency`,
     {
-      query: { time },
-      errorMessage: '删除发言频率规则失败',
+      query: { time, active_group: activeGroup ?? undefined },
+      errorMessage: '删除查看频率规则失败',
     }
   )
   if (!result.detail) {

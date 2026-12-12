@@ -8,6 +8,8 @@ import time
 import traceback
 import uuid
 
+_DONE_RETENTION_SECONDS = 7 * 24 * 60 * 60
+
 
 def image_error_details(error: BaseException) -> Dict[str, Any]:
     """保留异常链、组件备注和 ExceptionGroup 子异常，不能只存分组标题。"""
@@ -27,9 +29,10 @@ class ImageWritebackJournal:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
-        self.connection = sqlite3.connect(path, check_same_thread=False)
+        self.connection = sqlite3.connect(path, check_same_thread=False, timeout=15.0)
         self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute("PRAGMA journal_mode=WAL").fetchall()
+        self.connection.execute("PRAGMA synchronous=NORMAL")
         self.connection.executescript("""
             CREATE TABLE IF NOT EXISTS image_writeback_jobs (
                 session_id TEXT NOT NULL,
@@ -69,6 +72,10 @@ class ImageWritebackJournal:
                 updated_at REAL NOT NULL
             );
         """)
+        self.connection.execute(
+            "CREATE INDEX IF NOT EXISTS ix_image_writeback_pending "
+            "ON image_writeback_jobs (retry_at, updated_at) WHERE status = 'pending'"
+        )
         self.connection.commit()
 
     def enqueue(self, session_id: str, message_id: str) -> None:
@@ -126,10 +133,15 @@ class ImageWritebackJournal:
             )
 
     def complete(self, session_id: str, message_id: str) -> None:
+        now = time.time()
         with self._lock, self.connection:
             self.connection.execute(
                 "UPDATE image_writeback_jobs SET status='done',last_error='',updated_at=? "
-                "WHERE session_id=? AND message_id=?", (time.time(), session_id, message_id),
+                "WHERE session_id=? AND message_id=?", (now, session_id, message_id),
+            )
+            self.connection.execute(
+                "DELETE FROM image_writeback_jobs WHERE status='done' AND updated_at < ?",
+                (now - _DONE_RETENTION_SECONDS,),
             )
 
     def fail(self, job: Dict[str, Any], error: str, max_attempts: int, *, retryable: bool = True) -> None:

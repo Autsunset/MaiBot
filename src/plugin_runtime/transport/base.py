@@ -15,7 +15,7 @@ from typing import Awaitable, Callable
 
 # 分帧常量
 FRAME_HEADER_SIZE = 4  # 4 字节长度前缀
-MAX_FRAME_SIZE = 16 * 1024 * 1024  # 16 MB 最大帧大小
+MAX_FRAME_SIZE = 32 * 1024 * 1024  # 32 MiB 最大帧大小，Host 与 Runner 共用
 
 
 class ConnectionClosed(Exception):
@@ -45,7 +45,7 @@ class Connection:
             raise ValueError(f"帧大小 {length} 超过最大限制 {MAX_FRAME_SIZE}")
         header = struct.pack(">I", length)
         async with self._write_lock:
-            self._writer.write(header + data)
+            self._writer.writelines((header, data))
             await self._writer.drain()
 
     async def recv_frame(self) -> bytes:

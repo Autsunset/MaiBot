@@ -5,9 +5,17 @@ from urllib.parse import urlsplit
 
 from src.config.config_base import ConfigBase, Field
 
+from .models import WebSearchError
+
+
+class WebSearchConfigError(WebSearchError):
+    """已分配的联网服务缺失或配置不完整。"""
+
+    code = "E_WEB_SERVICE_CONFIG_INVALID"
+
 
 class WebServiceConfig(ConfigBase):
-    adapter: Literal["deepseek", "tavily", "stepsearch_mcp", "anysearch", "exa", "firecrawl"] = "deepseek"
+    adapter: str = Field(default="deepseek")
     """服务协议类型，不需要配置模型列表。"""
 
     base_url: str = ""
@@ -32,14 +40,20 @@ class WebServiceConfig(ConfigBase):
     """StepSearch 搜索类别；留空不传递类别。"""
 
     def model_post_init(self, context: Any = None) -> None:
+        from .adapters.registry import get_web_adapter_spec, is_plugin_adapter
+
+        plugin_adapter = is_plugin_adapter(self.adapter)
+        spec = None if plugin_adapter else get_web_adapter_spec(self.adapter)
+        if not plugin_adapter and spec is None:
+            raise ValueError(f"不支持的联网适配器：{self.adapter}")
         if self.base_url:
             parts = urlsplit(self.base_url)
             if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
                 raise ValueError("联网服务 base_url 必须是无用户名和密码的 HTTP(S) 地址")
             if parts.query or parts.fragment:
                 raise ValueError("联网服务 base_url 不能包含查询参数或片段")
-        if self.adapter == "stepsearch_mcp" and (self.api_key or self.base_url):
-            raise ValueError("StepSearch MCP 请使用 server_ref，地址和密钥在 MCP 连接中配置")
+        if spec is not None and spec.validate_service_config is not None:
+            spec.validate_service_config(self)
         super().model_post_init(context)
 
 
@@ -65,12 +79,23 @@ class WebSearchTaskConfig(ConfigBase):
 def resolve_web_search_config(config: WebConfig, task: WebSearchTaskConfig) -> "WebRuntimeConfig":
     """只有功能分配能启用统一联网工具，服务定义本身不授予使用权限。"""
     selected = task.model_list[0] if task.model_list else ""
-    if selected and selected not in config.services:
-        raise ValueError(f"web_search 引用了不存在的联网服务：{selected}，请先取消该功能分配")
     return WebRuntimeConfig(
         enabled=bool(selected), search=selected, fetch=selected,
         preview_chars=config.preview_chars, services=config.services,
     )
+
+
+def require_web_service(config: WebConfig, name: str) -> WebServiceConfig:
+    """获取指定的联网服务并检查调用所需的配置。"""
+    from .adapters.registry import resolve_web_adapter_spec
+
+    service = config.services.get(name)
+    if service is None:
+        raise WebSearchConfigError(f"web_search 引用了不存在的联网服务：{name}，请修正或取消该功能分配")
+    spec = resolve_web_adapter_spec(service.adapter)
+    if spec.validate_runtime_credentials is not None:
+        spec.validate_runtime_credentials(name, service)
+    return service
 
 
 class WebRuntimeConfig(WebConfig):
@@ -86,16 +111,6 @@ class WebRuntimeConfig(WebConfig):
     """网页读取使用的 services 条目名；留空不提供统一读取工具。"""
 
     def model_post_init(self, context: Any = None) -> None:
-        for operation in ("search", "fetch"):
-            selected = self.search if operation == "search" else self.fetch
-            if selected and selected not in self.services:
-                raise ValueError(f"web.{operation} 引用了不存在的服务：{selected}")
-            if self.enabled and selected:
-                service = self.services[selected]
-                if service.adapter == "stepsearch_mcp" and not service.server_ref.strip():
-                    raise ValueError(f"联网服务 {selected} 缺少 server_ref")
-                if service.adapter != "stepsearch_mcp" and not service.api_key.strip():
-                    raise ValueError(f"联网服务 {selected} 缺少 api_key")
         if self.enabled and not (self.search or self.fetch):
             raise ValueError("启用联网功能时至少需要选择一个 search 或 fetch 服务")
         super().model_post_init(context)

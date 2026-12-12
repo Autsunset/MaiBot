@@ -1,6 +1,7 @@
 import Joyride from 'react-joyride'
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
 import { useTour } from './use-tour'
 
 // Joyride 主题配置
@@ -56,24 +57,24 @@ const joyrideStyles = {
   },
 }
 
-// 中文本地化
-const locale = {
-  back: '上一步',
-  close: '关闭',
-  last: '完成',
-  next: '下一步',
-  nextLabelWithProgress: '下一步 ({step}/{steps})',
-  open: '打开对话框',
-  skip: '跳过',
-}
-
 export function TourRenderer() {
+  const { t } = useTranslation()
   const { state, getCurrentSteps, handleJoyrideCallback } = useTour()
+  const locale = {
+    back: t('tour.controls.back'),
+    close: t('tour.controls.close'),
+    last: t('tour.controls.last'),
+    next: t('tour.controls.next'),
+    // {step}/{steps} 是 Joyride 自己的单花括号占位符，i18next 不会替换。
+    nextLabelWithProgress: t('tour.controls.nextWithProgress'),
+    open: t('tour.controls.open'),
+    skip: t('tour.controls.skip'),
+  }
   const steps = getCurrentSteps()
   const [targetReady, setTargetReady] = useState(false)
   const [seenStepIndex, setSeenStepIndex] = useState(state.stepIndex)
   const cleanupRef = useRef<(() => void) | null>(null)
-  const [dialogSpotlight, setDialogSpotlight] = useState<{
+  const [measuredDialogSpotlight, setMeasuredDialogSpotlight] = useState<{
     top: number
     left: number
     width: number
@@ -89,10 +90,13 @@ export function TourRenderer() {
   }
 
   const currentStep = state.isRunning && steps.length > 0 ? steps[state.stepIndex] : undefined
-  const currentTarget = typeof currentStep?.target === 'string'
-    ? document.querySelector<HTMLElement>(currentStep.target)
-    : currentStep?.target
+  const currentTarget =
+    typeof currentStep?.target === 'string'
+      ? document.querySelector<HTMLElement>(currentStep.target)
+      : currentStep?.target
   const isDialogTarget = !!currentTarget?.closest('[data-dashboard-dialog-content]')
+  const dialogSpotlight =
+    targetReady && currentStep && isDialogTarget ? measuredDialogSpotlight : null
   if (!state.isRunning || steps.length === 0 || !currentStep) {
     if (targetReady) {
       setTargetReady(false)
@@ -104,17 +108,17 @@ export function TourRenderer() {
   // Joyride 对固定弹窗内的滚动目标使用 offsetTop，会丢失弹窗在视口中的偏移。
   // 用实际视口坐标覆盖高亮，并在滚动、缩放和字段尺寸变化后同步更新。
   useLayoutEffect(() => {
-    setDialogSpotlight(null)
     if (!targetReady || !currentStep) return
-    const target = typeof currentStep.target === 'string'
-      ? document.querySelector<HTMLElement>(currentStep.target)
-      : currentStep.target
+    const target =
+      typeof currentStep.target === 'string'
+        ? document.querySelector<HTMLElement>(currentStep.target)
+        : currentStep.target
     if (!target?.closest('[data-dashboard-dialog-content]')) return
 
     const padding = currentStep.spotlightPadding ?? 10
     const updateSpotlight = () => {
       const rect = target.getBoundingClientRect()
-      setDialogSpotlight({
+      setMeasuredDialogSpotlight({
         top: rect.top - padding,
         left: rect.left - padding,
         width: rect.width + padding * 2,
@@ -196,7 +200,7 @@ export function TourRenderer() {
         clearInterval(intervalId)
         clearTimeout(timeout)
       }
-      
+
       // 将清理函数保存到 ref 中以便外部清理
       cleanupRef.current = cleanup
     }, 150) // 等待 150ms 让 DOM 更新和动画完成
@@ -217,7 +221,8 @@ export function TourRenderer() {
     if (!container) {
       container = document.createElement('div')
       container.id = 'tour-portal-container'
-      container.style.cssText = 'position: fixed; top: 0; left: 0; z-index: 99999; pointer-events: none;'
+      container.style.cssText =
+        'position: fixed; top: 0; left: 0; z-index: 99999; pointer-events: none;'
       document.body.appendChild(container)
     }
     setPortalElement(container)

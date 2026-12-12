@@ -1,21 +1,27 @@
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { format } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
 import {
+  ArrowDown,
   BarChart3,
   BrainCircuit,
   Calendar as CalendarIcon,
+  Check,
   ChevronDown,
+  Copy,
   ChevronUp,
   Download,
   Filter,
   Pause,
   Play,
+  RotateCcw,
   Search,
   Terminal,
   Trash2,
   Type,
   X,
 } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
 import {
   lazy,
   Suspense,
@@ -27,19 +33,17 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { useVirtualizer } from '@tanstack/react-virtual'
 
+import { MotionCollapse, MotionIconSwap, MotionNumber } from '@/components/motion'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Card } from '@/components/ui/card'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+  DashboardFolderPanel,
+  DashboardFolderTab,
+  DashboardFolderTabBar,
+} from '@/components/ui/dashboard-tabs'
 import {
   Dialog,
   DialogContent,
@@ -48,21 +52,38 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { FilterPanel, FilterPanelToggle } from '@/components/ui/filter-panel'
 import { Input } from '@/components/ui/input'
+import { PillNav, type PillNavOption } from '@/components/ui/pill-nav'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Slider } from '@/components/ui/slider'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ScrubberInput } from '@/components/ui/scrubber-input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { UndoButton } from '@/components/ui/stateful-button'
+import { StatusLight } from '@/components/ui/status-light'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { logWebSocket, type LogEntry } from '@/lib/log-websocket'
-import { useVirtualizerUnmountGuard } from '@/lib/use-virtualizer-unmount-guard'
+import { useMotion } from '@/lib/motion'
 import { getSetting, setSetting } from '@/lib/settings-manager'
+import { useVirtualizerUnmountGuard } from '@/lib/use-virtualizer-unmount-guard'
 import { cn } from '@/lib/utils'
+import '@/styles/logs.css'
 
-import { ReasoningProcessPage } from './reasoning-process'
+const ReasoningProcessPage = lazy(() =>
+  import('./reasoning-process').then((module) => ({ default: module.ReasoningProcessPage }))
+)
 
 const StatisticsPage = lazy(() =>
   import('./statistics').then((module) => ({ default: module.StatisticsPage }))
 )
+
+const moduleNameCollator = new Intl.Collator('zh-CN')
 
 // 字号配置
 type FontSize = 'xs' | 'sm' | 'base'
@@ -73,55 +94,46 @@ const LINE_SPACING_MAX = 12
 const LINE_SPACING_MIN = 0
 const COLUMN_WIDTH_EXTRA_MAX = 96
 const COLUMN_WIDTH_EXTRA_MIN = 0
-const LOG_VIEWER_SWITCH_HINT_DISMISSED_KEY = 'log-viewer-switch-hint-dismissed'
 const LOG_VIEWER_ACTIVE_TAB_KEY = 'log-viewer-active-tab'
-const TOPBAR_SWITCH_COMPACT_GAP = 12
-const TOPBAR_SWITCH_EXPAND_GAP = 72
 
 const fontSizeConfig: Record<FontSize, { label: string; rowHeight: number; class: string }> = {
-  xs: { label: '小', rowHeight: 28, class: 'text-[10px] sm:text-xs' },
+  xs: { label: '小', rowHeight: 28, class: 'text-xs' },
   sm: { label: '中', rowHeight: 36, class: 'text-xs sm:text-sm' },
   base: { label: '大', rowHeight: 44, class: 'text-sm sm:text-base' },
 }
+
+const fontSizeOptions: PillNavOption<FontSize>[] = [
+  { value: 'xs', label: '小', title: '小字号' },
+  { value: 'sm', label: '中', title: '中字号' },
+  { value: 'base', label: '大', title: '大字号' },
+]
 
 const logColumnLayoutConfig: Record<
   FontSize,
   {
     gapClass: string
-    levelClass: string
     levelWidth: number
-    moduleClass: string
     moduleWidth: number
-    timestampClass: string
     timestampWidth: number
   }
 > = {
   xs: {
-    gapClass: 'gap-1.5',
-    timestampClass: 'w-[60px] lg:w-[60px]',
-    timestampWidth: 60,
-    levelClass: 'w-[30px] lg:w-[30px]',
-    levelWidth: 30,
-    moduleClass: 'w-[90px] lg:w-[90px]',
-    moduleWidth: 90,
+    gapClass: 'gap-2',
+    timestampWidth: 108,
+    levelWidth: 56,
+    moduleWidth: 104,
   },
   sm: {
-    gapClass: 'gap-2',
-    timestampClass: 'w-[76px] lg:w-[76px]',
-    timestampWidth: 76,
-    levelClass: 'w-[38px] lg:w-[38px]',
-    levelWidth: 38,
-    moduleClass: 'w-[112px] lg:w-[112px]',
-    moduleWidth: 112,
+    gapClass: 'gap-2.5',
+    timestampWidth: 124,
+    levelWidth: 60,
+    moduleWidth: 120,
   },
   base: {
-    gapClass: 'gap-2.5',
-    timestampClass: 'w-[92px] lg:w-[92px]',
-    timestampWidth: 92,
-    levelClass: 'w-[46px] lg:w-[46px]',
-    levelWidth: 46,
-    moduleClass: 'w-[136px] lg:w-[136px]',
-    moduleWidth: 136,
+    gapClass: 'gap-3',
+    timestampWidth: 142,
+    levelWidth: 64,
+    moduleWidth: 140,
   },
 }
 
@@ -133,14 +145,15 @@ const levelPriority: Record<LogEntry['level'], number> = {
   CRITICAL: 50,
 }
 
-function formatLogTimestamp(timestamp: string) {
+function formatLogTimestamp(timestamp: string): string {
   const normalized = timestamp.trim()
-  const match = normalized.match(/^(\d{4})-(\d{2})-(\d{2})([ T].*)$/)
+  const match = normalized.match(/^(\d{4})-(\d{2})-(\d{2})[ T](.+)$/)
   if (!match) {
     return timestamp
   }
 
-  return `${match[2]}-${match[3]}${match[4].replace(/^T/, ' ')}`
+  const timePart = match[4].replace(/[.,]\d+/, '').replace(/(?:Z|[+-]\d{2}:?\d{2})$/i, '')
+  return `${match[2]}-${match[3]} ${timePart}`
 }
 
 function getModuleTextStyle(log: LogEntry) {
@@ -154,11 +167,28 @@ function getModuleTextStyle(log: LogEntry) {
   }
 }
 
-function formatLogLevel(level: LogEntry['level']) {
+function formatLogLevel(level: LogEntry['level']): string {
   return level.slice(0, 4)
 }
 
-function clampNumber(value: number, min: number, max: number) {
+function formatLogCopyText(log: LogEntry): string {
+  return `${log.timestamp} [${log.level}] [${log.module}] ${log.message}`
+}
+
+function getRowToneClass(level: LogEntry['level']): string {
+  switch (level) {
+    case 'CRITICAL':
+      return 'border-l-2 border-l-red-500/80 bg-red-500/[0.11]'
+    case 'ERROR':
+      return 'border-l-2 border-l-red-500/60 bg-red-500/[0.06]'
+    case 'WARNING':
+      return 'border-l-2 border-l-amber-500/45 bg-amber-500/[0.04]'
+    default:
+      return 'border-l-2 border-l-transparent'
+  }
+}
+
+function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
@@ -219,10 +249,16 @@ function loadStoredLogViewerTab(): LogViewerTab {
 
 interface LogTerminalPaneProps {
   toolbarContainerId: string
+  statusContainerId?: string
   toolbarVisible: boolean
 }
 
-function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPaneProps) {
+function LogTerminalPane({
+  toolbarContainerId,
+  statusContainerId,
+  toolbarVisible,
+}: LogTerminalPaneProps) {
+  const { enabled: motionEnabled, transitions } = useMotion()
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>(() => {
@@ -236,6 +272,7 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
   const [dateTo, setDateTo] = useState<Date | undefined>(undefined)
   const [autoScroll, setAutoScroll] = useState(() => getSetting('logAutoScroll'))
   const [connected, setConnected] = useState(false)
+  const [exported, setExported] = useState(false)
   const [fontSize, setFontSize] = useState<FontSize>(() => {
     const savedFontSize = getSetting('logFontSize')
     return isFontSize(savedFontSize) ? savedFontSize : 'xs'
@@ -249,13 +286,32 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
   const [filtersOpen, setFiltersOpen] = useState(() => getSetting('logFiltersOpen'))
   // 手机上的筛选弹层与桌面端的展开状态分开，避免把弹层的开关记进设置
   const isMobileViewport = useMediaQuery('(max-width: 1023.98px)')
+  const isWideLogRow = useMediaQuery('(min-width: 768px)')
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null)
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false)
+  const [sourcesOpen, setSourcesOpen] = useState(false)
   const [toolbarRoot, setToolbarRoot] = useState<HTMLElement | null>(null)
+  const [statusRoot, setStatusRoot] = useState<HTMLElement | null>(null)
   const parentRef = useRef<HTMLDivElement>(null)
+  const clearedSnapshotRef = useRef<LogEntry[]>([])
+  const exportFeedbackTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (exportFeedbackTimerRef.current !== null) {
+        window.clearTimeout(exportFeedbackTimerRef.current)
+        exportFeedbackTimerRef.current = null
+      }
+    }
+  }, [])
 
   useEffect(() => {
     setToolbarRoot(document.getElementById(toolbarContainerId))
   }, [toolbarContainerId])
+
+  useEffect(() => {
+    setStatusRoot(statusContainerId ? document.getElementById(statusContainerId) : null)
+  }, [statusContainerId])
 
   // 订阅全局 WebSocket 连接
   useEffect(() => {
@@ -287,7 +343,7 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
       }
     }
     return Array.from(modules, ([id, displayName]) => ({ id, displayName })).sort((a, b) =>
-      a.displayName.localeCompare(b.displayName, 'zh-CN')
+      moduleNameCollator.compare(a.displayName, b.displayName)
     )
   }, [logs])
 
@@ -308,27 +364,41 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
     return new Set(uniqueModules.filter(({ id }) => id !== storedModuleFilter).map(({ id }) => id))
   }, [storedModuleFilter, uniqueModules])
 
-  // 日志级别颜色映射
+  // 日志级别徽标样式映射
   const getLevelColor = (level: LogEntry['level']) => {
     switch (level) {
       case 'DEBUG':
-        return 'text-muted-foreground'
+        return 'bg-muted/70 text-muted-foreground ring-1 ring-inset ring-border/60'
       case 'INFO':
-        return 'text-blue-500 dark:text-blue-400'
+        return 'bg-sky-500/10 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 ring-1 ring-inset ring-sky-500/20'
       case 'WARNING':
-        return 'text-yellow-600 dark:text-yellow-500'
+        return 'bg-amber-500/12 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 ring-1 ring-inset ring-amber-500/25'
       case 'ERROR':
-        return 'text-red-600 dark:text-red-500'
+        return 'bg-red-500/12 text-red-600 dark:bg-red-500/18 dark:text-red-400 ring-1 ring-inset ring-red-500/25'
       case 'CRITICAL':
-        return 'text-red-700 dark:text-red-400 font-bold'
+        return 'bg-red-600/18 text-red-700 dark:bg-red-500/25 dark:text-red-300 font-bold ring-1 ring-inset ring-red-500/40'
       default:
-        return 'text-foreground'
+        return 'bg-muted/60 text-foreground ring-1 ring-inset ring-border/60'
     }
   }
 
-  // 清空日志
+  // 清空日志（支持撤销窗口内恢复）
   const handleClear = () => {
-    logWebSocket.clearLogs() // 清空全局缓存
+    if (logs.length === 0) return false
+    clearedSnapshotRef.current = [...logs]
+    logWebSocket.clearLogs()
+  }
+
+  const handleUndoClear = () => {
+    const snapshot = clearedSnapshotRef.current
+    clearedSnapshotRef.current = []
+    if (snapshot.length > 0) {
+      logWebSocket.restoreLogs(snapshot)
+    }
+  }
+
+  const handleCommitClear = () => {
+    clearedSnapshotRef.current = []
   }
 
   // 导出日志为 TXT 格式
@@ -345,6 +415,15 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
     link.download = `logs-${format(new Date(), 'yyyy-MM-dd-HHmmss')}.txt`
     link.click()
     URL.revokeObjectURL(url)
+
+    setExported(true)
+    if (exportFeedbackTimerRef.current !== null) {
+      window.clearTimeout(exportFeedbackTimerRef.current)
+    }
+    exportFeedbackTimerRef.current = window.setTimeout(() => {
+      exportFeedbackTimerRef.current = null
+      setExported(false)
+    }, 1500)
   }
 
   // 切换自动滚动
@@ -388,13 +467,13 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
     setSetting('logFontSize', size)
   }
 
-  const handleLineSpacingChange = ([value]: number[]) => {
+  const handleLineSpacingChange = (value: number) => {
     const nextValue = clampNumber(value, LINE_SPACING_MIN, LINE_SPACING_MAX)
     setLineSpacing(nextValue)
     setSetting('logLineSpacing', nextValue)
   }
 
-  const handleColumnWidthExtraChange = ([value]: number[]) => {
+  const handleColumnWidthExtraChange = (value: number) => {
     const nextValue = clampNumber(value, COLUMN_WIDTH_EXTRA_MIN, COLUMN_WIDTH_EXTRA_MAX)
     setColumnWidthExtra(nextValue)
     setSetting('logColumnWidthExtra', nextValue)
@@ -423,46 +502,45 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
 
   // 过滤日志
   const filteredLogs = useMemo(() => {
+    const lowerQuery = searchQuery.toLowerCase()
+    const fromTs = dateFrom
+      ? new Date(dateFrom.getFullYear(), dateFrom.getMonth(), dateFrom.getDate()).getTime()
+      : null
+    const toTs = dateTo
+      ? new Date(
+          dateTo.getFullYear(),
+          dateTo.getMonth(),
+          dateTo.getDate(),
+          23,
+          59,
+          59,
+          999
+        ).getTime()
+      : null
     return logs.filter((log) => {
-      // 搜索过滤
       const matchesSearch =
-        searchQuery === '' ||
-        log.message.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        log.module.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        getModuleDisplayName(log).toLowerCase().includes(searchQuery.toLowerCase())
+        lowerQuery === '' ||
+        log.message.toLowerCase().includes(lowerQuery) ||
+        log.module.toLowerCase().includes(lowerQuery) ||
+        getModuleDisplayName(log).toLowerCase().includes(lowerQuery)
 
       // 级别过滤：选择某个级别时显示该级别及以上的日志
       const matchesLevel =
         levelFilter === 'all' || levelPriority[log.level] >= levelPriority[levelFilter]
 
-      // 模块过滤
       const matchesModule = !hiddenModules.has(log.module)
-
-      // 时间过滤
-      let matchesDate = true
-      if (dateFrom || dateTo) {
-        const logDate = new Date(log.timestamp)
-        if (dateFrom) {
-          const fromDate = new Date(dateFrom)
-          fromDate.setHours(0, 0, 0, 0)
-          matchesDate = matchesDate && logDate >= fromDate
-        }
-        if (dateTo) {
-          const toDate = new Date(dateTo)
-          toDate.setHours(23, 59, 59, 999)
-          matchesDate = matchesDate && logDate <= toDate
-        }
-      }
-
-      return matchesSearch && matchesLevel && matchesModule && matchesDate
+      if (!matchesSearch || !matchesLevel || !matchesModule) return false
+      if (fromTs === null && toTs === null) return true
+      const logTs = new Date(log.timestamp).getTime()
+      return (fromTs === null || logTs >= fromTs) && (toTs === null || logTs <= toTs)
     })
   }, [logs, searchQuery, levelFilter, hiddenModules, dateFrom, dateTo])
 
   // 虚拟滚动配置 - 根据字号和行间距动态计算行高
   const estimatedRowHeight = fontSizeConfig[fontSize].rowHeight + lineSpacing
   const logColumnLayout = logColumnLayoutConfig[fontSize]
-  const timestampWidth = logColumnLayout.timestampWidth + columnWidthExtra
-  const levelWidth = logColumnLayout.levelWidth + Math.round(columnWidthExtra * 0.5)
+  const timestampWidth = logColumnLayout.timestampWidth + Math.round(columnWidthExtra * 0.25)
+  const levelWidth = logColumnLayout.levelWidth + Math.round(columnWidthExtra * 0.15)
   const moduleWidth = logColumnLayout.moduleWidth + columnWidthExtra
 
   // TanStack Virtual 与 React Compiler 不兼容，保持现有虚拟列表实现
@@ -471,7 +549,7 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
     count: filteredLogs.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => estimatedRowHeight,
-    overscan: 50, // 增加预渲染数量以减少快速滚动时的空白
+    overscan: 14,
   })
   useVirtualizerUnmountGuard(rowVirtualizer)
 
@@ -479,6 +557,26 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
   const isAutoScrollingRef = useRef(false)
   // 用于追踪上一次的日志数量
   const prevLogCountRef = useRef(filteredLogs.length)
+
+  const scrollToLatestLog = useCallback(() => {
+    if (filteredLogs.length === 0) return
+    isAutoScrollingRef.current = true
+    rowVirtualizer.scrollToIndex(filteredLogs.length - 1, {
+      align: 'end',
+      behavior: 'auto',
+    })
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        isAutoScrollingRef.current = false
+      })
+    })
+  }, [filteredLogs.length, rowVirtualizer])
+
+  const handleJumpToLatest = () => {
+    setAutoScroll(true)
+    setSetting('logAutoScroll', true)
+    scrollToLatestLog()
+  }
 
   // 检测用户滚动行为，当用户向上滚动时禁用自动滚动
   useEffect(() => {
@@ -513,326 +611,309 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
     prevLogCountRef.current = filteredLogs.length
 
     if (autoScroll && filteredLogs.length > 0 && logCountIncreased) {
-      isAutoScrollingRef.current = true
-      rowVirtualizer.scrollToIndex(filteredLogs.length - 1, {
-        align: 'end',
-        behavior: 'auto',
-      })
-      // 稍后重置标志，给滚动事件处理一些时间
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          isAutoScrollingRef.current = false
-        })
-      })
+      scrollToLatestLog()
     }
-  }, [filteredLogs.length, autoScroll, rowVirtualizer])
+  }, [filteredLogs.length, autoScroll, scrollToLatestLog])
 
-  // 级别、时间与显示设置：桌面端在工具栏下就地展开，手机上放进底部弹层
+  // 级别、时间与显示设置：桌面端在工具栏下以紧凑单行条就地展开，手机上放进底部弹层
   const filterFields = (
-    <>
-            {/* 级别筛选 */}
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:gap-2">
-              <Select
-                value={levelFilter}
-                onValueChange={(value) => handleLevelFilterChange(value as LogLevelFilter)}
-              >
-                <SelectTrigger controlSize="sm" className="w-full text-xs sm:flex-1">
-                  <Filter className="mr-1.5 h-3.5 w-3.5" />
-                  <SelectValue placeholder="最低级别" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部级别</SelectItem>
-                  <SelectItem value="DEBUG">DEBUG 及以上</SelectItem>
-                  <SelectItem value="INFO">INFO 及以上</SelectItem>
-                  <SelectItem value="WARNING">WARNING 及以上</SelectItem>
-                  <SelectItem value="ERROR">ERROR 及以上</SelectItem>
-                  <SelectItem value="CRITICAL">CRITICAL</SelectItem>
-                </SelectContent>
-              </Select>
+    <div
+      data-log-filter-bar="true"
+      className="border-border/70 bg-muted/35 flex flex-wrap items-center gap-1.5 rounded-lg border p-2"
+    >
+      {/* 级别筛选 */}
+      <Select
+        value={levelFilter}
+        onValueChange={(value) => handleLevelFilterChange(value as LogLevelFilter)}
+      >
+        <SelectTrigger controlSize="sm" className="w-full text-xs sm:w-32">
+          <div className="flex min-w-0 items-center gap-1.5 truncate">
+            <Filter className="text-muted-foreground size-3.5 shrink-0" />
+            <SelectValue placeholder="最低级别" />
+          </div>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">全部级别</SelectItem>
+          <SelectItem value="DEBUG">DEBUG 及以上</SelectItem>
+          <SelectItem value="INFO">INFO 及以上</SelectItem>
+          <SelectItem value="WARNING">WARNING 及以上</SelectItem>
+          <SelectItem value="ERROR">ERROR 及以上</SelectItem>
+          <SelectItem value="CRITICAL">CRITICAL</SelectItem>
+        </SelectContent>
+      </Select>
 
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={resetFilters}
-                className="h-8 w-full sm:w-auto"
-                title="重置筛选"
-              >
-                <X className="h-3.5 w-3.5 sm:mr-1" />
-                <span className="text-xs">重置</span>
-              </Button>
-            </div>
+      <span aria-hidden="true" className="bg-border/70 hidden h-4 w-px lg:block" />
 
-            {/* 时间筛选 */}
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-row sm:gap-2">
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className={cn(
-                      'h-8 w-full min-w-0 justify-start px-2 text-left font-normal sm:flex-1 sm:px-3',
-                      !dateFrom && 'text-muted-foreground'
-                    )}
-                  >
-                    <CalendarIcon className="mr-1.5 h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate text-xs">
-                      {dateFrom ? format(dateFrom, 'PP', { locale: zhCN }) : '开始日期'}
-                    </span>
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start">
-                  <Calendar
-                    mode="single"
-                    selected={dateFrom}
-                    onSelect={setDateFrom}
-                    initialFocus
-                    locale={zhCN}
-                  />
-                </PopoverContent>
-              </Popover>
-
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className={cn(
-                      'h-8 w-full min-w-0 justify-start px-2 text-left font-normal sm:flex-1 sm:px-3',
-                      !dateTo && 'text-muted-foreground'
-                    )}
-                  >
-                    <CalendarIcon className="mr-1.5 h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate text-xs">
-                      {dateTo ? format(dateTo, 'PP', { locale: zhCN }) : '结束日期'}
-                    </span>
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start">
-                  <Calendar
-                    mode="single"
-                    selected={dateTo}
-                    onSelect={setDateTo}
-                    initialFocus
-                    locale={zhCN}
-                  />
-                </PopoverContent>
-              </Popover>
-
-              {(dateFrom || dateTo) && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={clearDateFilter}
-                  className="col-span-2 h-8 w-full sm:w-auto"
-                >
-                  <X className="h-3.5 w-3.5 sm:mr-1" />
-                  <span className="text-xs">清除</span>
-                </Button>
+      {/* 时间范围筛选 */}
+      <div className="flex w-full flex-wrap items-center gap-1 sm:w-auto">
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className={cn(
+                'h-8 flex-1 justify-start px-2 text-left font-normal sm:w-auto sm:min-w-[6.25rem] sm:flex-none',
+                !dateFrom && 'text-muted-foreground'
               )}
-            </div>
+            >
+              <CalendarIcon className="size-3.5 shrink-0" />
+              <span className="truncate text-xs">
+                {dateFrom ? format(dateFrom, 'PP', { locale: zhCN }) : '开始日期'}
+              </span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent className="w-auto p-0" align="start">
+            <Calendar
+              mode="single"
+              selected={dateFrom}
+              onSelect={setDateFrom}
+              initialFocus
+              locale={zhCN}
+            />
+          </PopoverContent>
+        </Popover>
 
-            {/* 显示设置 */}
-            <div className="border-border/50 flex flex-col gap-2 border-t pt-2 sm:flex-row sm:items-center sm:gap-3">
-              {/* 字号调整 */}
-              <div className="flex items-center gap-2">
-                <div className="text-muted-foreground flex items-center gap-1.5 text-xs">
-                  <Type className="h-3.5 w-3.5" />
-                  <span>字号</span>
-                </div>
-                <div className="flex gap-1">
-                  {(Object.keys(fontSizeConfig) as FontSize[]).map((size) => (
-                    <Button
-                      key={size}
-                      variant={fontSize === size ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() => handleFontSizeChange(size)}
-                      className="h-6 px-2 text-xs"
-                    >
-                      {fontSizeConfig[size].label}
-                    </Button>
-                  ))}
-                </div>
-              </div>
+        <span aria-hidden="true" className="text-muted-foreground/70 hidden text-xs sm:inline">
+          –
+        </span>
 
-              {/* 行间距调整 */}
-              <div className="flex max-w-[200px] flex-1 items-center gap-2">
-                <span className="text-muted-foreground text-xs whitespace-nowrap">行距</span>
-                <Slider
-                  value={[lineSpacing]}
-                  onValueChange={handleLineSpacingChange}
-                  min={LINE_SPACING_MIN}
-                  max={LINE_SPACING_MAX}
-                  step={2}
-                  className="flex-1"
-                />
-                <span className="text-muted-foreground w-7 text-xs">{lineSpacing}px</span>
-              </div>
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className={cn(
+                'h-8 flex-1 justify-start px-2 text-left font-normal sm:w-auto sm:min-w-[6.25rem] sm:flex-none',
+                !dateTo && 'text-muted-foreground'
+              )}
+            >
+              <CalendarIcon className="size-3.5 shrink-0" />
+              <span className="truncate text-xs">
+                {dateTo ? format(dateTo, 'PP', { locale: zhCN }) : '结束日期'}
+              </span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent className="w-auto p-0" align="start">
+            <Calendar
+              mode="single"
+              selected={dateTo}
+              onSelect={setDateTo}
+              initialFocus
+              locale={zhCN}
+            />
+          </PopoverContent>
+        </Popover>
 
-              <div className="flex max-w-[220px] flex-1 items-center gap-2">
-                <span className="text-muted-foreground text-xs whitespace-nowrap">列宽</span>
-                <Slider
-                  value={[columnWidthExtra]}
-                  onValueChange={handleColumnWidthExtraChange}
-                  min={COLUMN_WIDTH_EXTRA_MIN}
-                  max={COLUMN_WIDTH_EXTRA_MAX}
-                  step={8}
-                  className="flex-1"
-                />
-                <span className="text-muted-foreground w-9 text-xs">+{columnWidthExtra}</span>
-              </div>
-            </div>
-    </>
+        {(dateFrom || dateTo) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={clearDateFilter}
+            className="text-muted-foreground hover:text-foreground h-8 gap-1 px-2 text-xs"
+          >
+            <X className="size-3.5" />
+            <span>清除</span>
+          </Button>
+        )}
+      </div>
+
+      <span aria-hidden="true" className="bg-border/70 hidden h-4 w-px lg:block" />
+
+      {/* 字号与排版紧凑控制 */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="inline-flex items-center gap-1.5">
+          <span className="text-muted-foreground inline-flex items-center gap-1 text-xs whitespace-nowrap">
+            <Type className="size-3.5" aria-hidden="true" />
+            <span>字号</span>
+          </span>
+          <PillNav
+            size="xs"
+            variant="segmented"
+            ariaLabel="字号"
+            value={fontSize}
+            options={fontSizeOptions}
+            onChange={handleFontSizeChange}
+          />
+        </div>
+
+        <ScrubberInput
+          label="行距"
+          value={lineSpacing}
+          min={LINE_SPACING_MIN}
+          max={LINE_SPACING_MAX}
+          step={2}
+          formatValue={(value) => `${value}px`}
+          onChange={handleLineSpacingChange}
+          className="min-w-[6rem]"
+        />
+
+        <ScrubberInput
+          label="列宽"
+          value={columnWidthExtra}
+          min={COLUMN_WIDTH_EXTRA_MIN}
+          max={COLUMN_WIDTH_EXTRA_MAX}
+          step={8}
+          formatValue={(value) => `+${value}`}
+          onChange={handleColumnWidthExtraChange}
+          className="min-w-[6rem]"
+        />
+      </div>
+
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={resetFilters}
+        className="text-muted-foreground hover:text-foreground h-8 gap-1 px-2 text-xs sm:ml-auto"
+        title="重置筛选"
+      >
+        <RotateCcw className="size-3.5" />
+        <span>重置</span>
+      </Button>
+    </div>
+  )
+
+  const visibleModuleCount = uniqueModules.filter(({ id }) => !hiddenModules.has(id)).length
+  const selectedModules = useMemo(
+    () => new Set(uniqueModules.filter(({ id }) => !hiddenModules.has(id)).map(({ id }) => id)),
+    [uniqueModules, hiddenModules]
   )
 
   const toolbarContent = (
     <Collapsible open={filtersOpen} onOpenChange={handleFiltersOpenChange}>
-      <div className="grid w-full gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(620px,760px)]">
-        <div
-          className={cn(
-            'flex min-h-9 min-w-0 flex-wrap content-start items-start gap-1.5',
-            'border-border/80 bg-background/35 overflow-y-auto border p-1.5',
-            '[scrollbar-gutter:stable]',
-            filtersOpen ? 'max-h-[104px] lg:h-0 lg:max-h-none lg:min-h-full' : 'h-10 max-h-10'
-          )}
-          aria-label="模块显示筛选"
-        >
-          {uniqueModules.map(({ id, displayName }) => {
-            const visible = !hiddenModules.has(id)
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={visible}
-                aria-label={`${visible ? '隐藏' : '显示'} ${displayName}`}
-                title={`${visible ? '隐藏' : '显示'} ${displayName}（${id}）`}
-                onClick={() => toggleModuleVisibility(id)}
-                className={cn(
-                  'h-7 max-w-full border px-2 text-xs font-medium transition-colors',
-                  'focus-visible:ring-ring focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:outline-none',
-                  'active:translate-y-px',
-                  visible
-                    ? 'border-primary/60 bg-primary/10 text-foreground hover:bg-primary/20'
-                    : 'border-border/60 bg-muted/30 text-muted-foreground/45 hover:text-muted-foreground'
-                )}
-              >
-                <span className="block max-w-40 truncate">{displayName}</span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex w-full flex-wrap items-center gap-1.5 lg:justify-end">
-            <div className="relative min-w-[180px] flex-1 lg:max-w-64">
-              <Search className="text-muted-foreground absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2" />
-              <Input
-                placeholder="搜索日志..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                className="h-8 pr-8 pl-8 text-xs sm:text-sm"
-              />
-              {searchQuery && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute top-1/2 right-0.5 h-7 w-7 -translate-y-1/2"
-                  title="清空搜索"
-                  aria-label="清空搜索"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-
-            <Button
-              variant={autoScroll ? 'default' : 'outline'}
-              size="sm"
-              onClick={toggleAutoScroll}
-              className="h-8 px-2"
-              title={autoScroll ? '自动滚动' : '已暂停'}
-            >
-              {autoScroll ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              <span className="ml-1 text-xs">{autoScroll ? '滚动' : '暂停'}</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleClear}
-              disabled={logs.length === 0}
-              className="h-8 px-2"
-              title="清空日志"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span className="ml-1 text-xs">清空</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExport}
-              disabled={filteredLogs.length === 0}
-              className="h-8 px-2"
-              title="导出日志"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span className="ml-1 text-xs">导出</span>
-            </Button>
-
-            {isMobileViewport && (
+      <div data-log-toolbar="true" className="flex w-full min-w-0 flex-col gap-2">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
+          <div className="relative w-full min-w-[180px] sm:w-64">
+            <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
+            <Input
+              placeholder="搜索日志..."
+              aria-label="搜索日志"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              className="h-8 pr-8 pl-8 text-xs sm:text-sm"
+            />
+            {searchQuery && (
               <Button
-                variant="outline"
-                size="sm"
-                className="h-8 px-2"
-                onClick={() => setMobileFilterOpen(true)}
-                data-log-mobile-filter-button="true"
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={() => setSearchQuery('')}
+                className="absolute top-1/2 right-0.5 h-7 w-7 -translate-y-1/2"
+                title="清空搜索"
+                aria-label="清空搜索"
               >
-                <Filter className="h-3.5 w-3.5" />
-                <span className="ml-1 text-xs">筛选</span>
+                <X className="size-3.5" />
               </Button>
             )}
+          </div>
+
+          <FilterPanelToggle
+            label="来源"
+            open={sourcesOpen}
+            selectedCount={visibleModuleCount}
+            total={uniqueModules.length}
+            controls="log-source-panel"
+            onOpenChange={setSourcesOpen}
+          />
+
+          {isMobileViewport ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setMobileFilterOpen(true)}
+              data-log-mobile-filter-button="true"
+            >
+              <Filter className="size-3.5" />
+              筛选
+            </Button>
+          ) : (
             <CollapsibleTrigger asChild>
               <Button
                 variant="outline"
                 size="sm"
-                className={cn('h-8 px-2', isMobileViewport && 'hidden')}
+                aria-pressed={filtersOpen}
                 title={filtersOpen ? '收起筛选' : '展开筛选'}
               >
-                <Filter className="h-3.5 w-3.5" />
-                <span className="ml-1 text-xs">筛选</span>
+                <Filter className="size-3.5" />
+                筛选
+                <span aria-hidden="true" className="text-muted-foreground font-normal">
+                  {levelFilter === 'all' ? '全部级别' : `${levelFilter}+`}
+                </span>
                 {filtersOpen ? (
-                  <ChevronUp className="ml-1 h-3.5 w-3.5" />
+                  <ChevronUp className="size-3.5" />
                 ) : (
-                  <ChevronDown className="ml-1 h-3.5 w-3.5" />
+                  <ChevronDown className="size-3.5" />
                 )}
               </Button>
             </CollapsibleTrigger>
-
-            <div className="text-muted-foreground ml-auto flex items-center gap-2 text-xs whitespace-nowrap lg:ml-1">
-              <span className="flex items-center gap-1.5">
-                <span
-                  className={cn(
-                    'h-2 w-2 rounded-full',
-                    connected ? 'animate-pulse bg-green-500' : 'bg-red-500'
-                  )}
-                />
-                {connected ? '已连接' : '未连接'}
-              </span>
-              <span>
-                <span className="font-mono">
-                  {filteredLogs.length} / {logs.length}
-                </span>
-                <span className="ml-1">条日志</span>
-              </span>
-            </div>
-          </div>
-
-          {/* 手机上筛选改为底部弹层，这里只在桌面端就地展开 */}
-          {!isMobileViewport && (
-            <CollapsibleContent className="w-full space-y-2">{filterFields}</CollapsibleContent>
           )}
+
+          <span className="flex-1" />
+
+          <Button
+            variant="outline"
+            size="sm"
+            aria-pressed={autoScroll}
+            onClick={toggleAutoScroll}
+            title={autoScroll ? '正在跟随最新日志，点击暂停' : '已暂停，点击跟随最新日志'}
+          >
+            {autoScroll ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+            跟随最新
+          </Button>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={handleExport}
+            disabled={filteredLogs.length === 0}
+            title="导出日志"
+            aria-label="导出"
+          >
+            <MotionIconSwap iconKey={exported ? 'exported' : 'download'}>
+              {exported ? (
+                <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Download className="size-3.5" />
+              )}
+            </MotionIconSwap>
+          </Button>
+          <UndoButton
+            ariaLabel="清空"
+            title="清空日志"
+            icon={<Trash2 className="size-4" />}
+            size="icon-sm"
+            variant="outline"
+            disabled={logs.length === 0}
+            doneLabel="已清空"
+            undoLabel="撤销"
+            onAction={handleClear}
+            onUndo={handleUndoClear}
+            onCommit={handleCommitClear}
+          />
         </div>
+
+        <FilterPanel
+          id="log-source-panel"
+          open={sourcesOpen}
+          title="来源"
+          options={uniqueModules.map(({ id, displayName }) => ({
+            id,
+            label: displayName,
+            title: `${displayName}（${id}）`,
+          }))}
+          selected={selectedModules}
+          onToggle={toggleModuleVisibility}
+          onSelectAll={() => saveHiddenModules(new Set())}
+          onSelectNone={() => saveHiddenModules(new Set(uniqueModules.map(({ id }) => id)))}
+        />
+
+        {/* 手机上筛选改为底部弹层，这里只在桌面端以高度动效就地展开 */}
+        {!isMobileViewport && (
+          <MotionCollapse open={filtersOpen} className="w-full">
+            <div data-filter-panel="true" data-log-filter-drawer="true" className="w-full">
+              {filterFields}
+            </div>
+          </MotionCollapse>
+        )}
       </div>
       <Dialog open={mobileFilterOpen} onOpenChange={setMobileFilterOpen}>
         <DialogContent data-log-filter-sheet="true">
@@ -851,151 +932,226 @@ function LogTerminalPane({ toolbarContainerId, toolbarVisible }: LogTerminalPane
 
   const toolbarPortal =
     toolbarVisible && toolbarRoot ? createPortal(toolbarContent, toolbarRoot) : null
+  const statusPortal =
+    toolbarVisible && statusRoot
+      ? createPortal(
+          <span
+            data-log-status="true"
+            className="border-border/70 bg-muted/45 inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap"
+          >
+            <span className="text-foreground inline-flex items-center gap-1.5 font-medium">
+              <StatusLight status={connected ? 'on' : 'error'} decorative />
+              <span>{connected ? '已连接' : '未连接'}</span>
+            </span>
+            <span aria-hidden="true" className="bg-border/80 h-3 w-px" />
+            <span className="text-muted-foreground inline-flex items-center gap-1 tabular-nums">
+              <span className="sr-only">
+                {filteredLogs.length} / {logs.length}
+              </span>
+              <span aria-hidden="true" className="inline-flex items-center gap-0.5">
+                <MotionNumber value={filteredLogs.length} className="text-foreground font-medium" />
+                <span className="opacity-60">/</span>
+                <MotionNumber value={logs.length} />
+              </span>
+              <span>条</span>
+            </span>
+          </span>,
+          statusRoot
+        )
+      : null
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {toolbarPortal}
+      {statusPortal}
 
       {/* 日志终端 - 占据剩余所有空间 */}
-      <div className="min-h-0 flex-1 px-2 pb-2 sm:px-3 sm:pb-3 lg:px-4 lg:pt-2 lg:pb-4">
+      <div className="relative min-h-0 flex-1">
         <Card
-          className="h-full overflow-hidden border-[#24170f]/70 dark:border-[#1d120c]/80"
-          style={{ backgroundColor: '#633312' }}
+          variant="flat"
+          data-log-terminal="true"
+          className="h-full overflow-hidden shadow-none"
         >
-          <div
-            ref={parentRef}
-            className={cn(
-              'h-full overflow-auto selection:bg-[#5a3924] selection:text-[#fff2df]',
-              // 自定义滚动条样式
-              '[&::-webkit-scrollbar]:w-2.5',
-              '[&::-webkit-scrollbar-track]:bg-transparent',
-              '[&::-webkit-scrollbar-thumb]:bg-border [&::-webkit-scrollbar-thumb]:rounded-full',
-              '[&::-webkit-scrollbar-thumb:hover]:bg-border/80'
-            )}
-            style={{ backgroundColor: '#211607' }}
-          >
-            <div
-              className={cn(
-                'relative p-2 font-mono selection:bg-[#5a3924] selection:text-[#fff2df] sm:p-3',
-                fontSizeConfig[fontSize].class
-              )}
-              style={{
-                height: `${rowVirtualizer.getTotalSize()}px`,
-                minHeight: '100%',
-              }}
-            >
+          <div ref={parentRef} data-log-viewport="true" className="h-full overflow-auto">
+            <div className={cn('min-h-full pt-2 pb-4 font-mono', fontSizeConfig[fontSize].class)}>
               {filteredLogs.length === 0 ? (
-                <div className="py-8 text-center text-xs text-gray-500 sm:text-sm dark:text-gray-600">
-                  暂无日志数据
+                <div className="text-muted-foreground flex min-h-[220px] flex-col items-center justify-center gap-2 px-4 py-12 text-center">
+                  <div className="border-border/70 bg-muted/40 flex size-10 items-center justify-center rounded-full border">
+                    <Terminal className="size-4 opacity-70" aria-hidden="true" />
+                  </div>
+                  <p className="text-xs font-medium sm:text-sm">暂无日志数据</p>
+                  {logs.length > 0 && (
+                    <p className="text-muted-foreground/75 text-xs">
+                      当前筛选条件隐藏了 {logs.length} 条日志
+                    </p>
+                  )}
                 </div>
               ) : (
-                rowVirtualizer.getVirtualItems().map((virtualRow) => {
-                  const log = filteredLogs[virtualRow.index]
-                  const timestampText = formatLogTimestamp(log.timestamp)
-                  const levelText = formatLogLevel(log.level)
-                  const moduleTextStyle = getModuleTextStyle(log)
-                  return (
-                    <div
-                      key={virtualRow.key}
-                      data-index={virtualRow.index}
-                      ref={rowVirtualizer.measureElement}
-                      className="absolute top-0 left-0 w-full px-2 sm:px-3"
-                      style={{
-                        transform: `translateY(${virtualRow.start}px)`,
-                        paddingTop: `${lineSpacing / 2}px`,
-                        paddingBottom: `${lineSpacing / 2}px`,
-                      }}
-                    >
-                      {/* 移动端：垂直布局 */}
-                      <div className="flex flex-col gap-0.5 sm:hidden">
-                        {/* 第一行：时间戳和级别 */}
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] text-gray-500 dark:text-gray-600">
-                            {timestampText}
-                          </span>
-                          <span
-                            className={cn('text-[10px] font-semibold', getLevelColor(log.level))}
-                          >
-                            [{levelText}]
-                          </span>
-                        </div>
-                        {/* 第二行：模块名 */}
-                        <div
-                          className={cn(
-                            'truncate text-[10px]',
-                            !moduleTextStyle && 'text-cyan-400 dark:text-cyan-500'
-                          )}
-                          style={moduleTextStyle}
-                        >
-                          {getModuleDisplayName(log)}
-                        </div>
-                        {/* 第三行：消息内容 */}
-                        <div
-                          className={cn(
-                            'text-[10px] break-words whitespace-pre-wrap',
-                            !moduleTextStyle && 'text-gray-300 dark:text-gray-400'
-                          )}
-                          style={moduleTextStyle}
-                        >
-                          {log.message}
-                        </div>
+                <div
+                  className="relative w-full"
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                  }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                    const log = filteredLogs[virtualRow.index]
+                    const timestampText = formatLogTimestamp(log.timestamp)
+                    const levelText = formatLogLevel(log.level)
+                    const moduleDisplayName = getModuleDisplayName(log)
+                    const moduleTextStyle = getModuleTextStyle(log)
+                    return (
+                      <div
+                        key={virtualRow.key}
+                        data-index={virtualRow.index}
+                        data-log-row="true"
+                        data-log-level={log.level}
+                        ref={rowVirtualizer.measureElement}
+                        className={cn(
+                          'group absolute top-0 left-0 w-full px-2.5 sm:px-3.5',
+                          getRowToneClass(log.level)
+                        )}
+                        style={{
+                          transform: `translateY(${virtualRow.start}px)`,
+                          paddingTop: `${Math.max(2, lineSpacing / 2)}px`,
+                          paddingBottom: `${Math.max(2, lineSpacing / 2)}px`,
+                        }}
+                      >
+                        {isWideLogRow ? (
+                          <div className={cn('flex items-start', logColumnLayout.gapClass)}>
+                            <span
+                              data-log-timestamp="true"
+                              title={log.timestamp}
+                              className="shrink-0 pt-0.5 leading-snug whitespace-nowrap tabular-nums"
+                              style={{ width: timestampWidth }}
+                            >
+                              {timestampText}
+                            </span>
+                            <div
+                              className="flex shrink-0 items-center pt-0.5"
+                              style={{ width: levelWidth }}
+                            >
+                              <span
+                                className={cn(
+                                  'inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-xs leading-none font-medium whitespace-nowrap',
+                                  getLevelColor(log.level)
+                                )}
+                              >
+                                [{levelText}]
+                              </span>
+                            </div>
+                            <div
+                              className="flex shrink-0 items-center overflow-hidden pt-0.5"
+                              style={{ width: moduleWidth }}
+                            >
+                              <span
+                                data-log-module="true"
+                                data-log-module-default={!moduleTextStyle ? 'true' : undefined}
+                                title={`${moduleDisplayName}（${log.module}）`}
+                                className="inline-block max-w-full truncate rounded px-1.5 py-0.5 text-xs leading-tight"
+                                style={moduleTextStyle}
+                              >
+                                {moduleDisplayName}
+                              </span>
+                            </div>
+                            <span
+                              data-log-message="true"
+                              className="text-foreground/90 min-w-0 flex-1 leading-relaxed break-words whitespace-pre-wrap"
+                            >
+                              {log.message}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="复制该条日志"
+                              title="复制该条日志"
+                              className="text-muted-foreground inline-flex size-6 shrink-0 items-center justify-center rounded-md opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                              onClick={() => {
+                                void navigator.clipboard
+                                  .writeText(formatLogCopyText(log))
+                                  .then(() => {
+                                    setCopiedLogId(log.id)
+                                    window.setTimeout(() => {
+                                      setCopiedLogId((current) =>
+                                        current === log.id ? null : current
+                                      )
+                                    }, 1200)
+                                  })
+                              }}
+                            >
+                              {copiedLogId === log.id ? (
+                                <Check className="size-3.5" />
+                              ) : (
+                                <Copy className="size-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2">
+                              <span
+                                data-log-timestamp="true"
+                                title={log.timestamp}
+                                className="shrink-0 text-xs whitespace-nowrap tabular-nums"
+                              >
+                                {timestampText}
+                              </span>
+                              <span
+                                className={cn(
+                                  'inline-flex items-center justify-center rounded px-1.5 py-0.5 font-mono text-xs leading-none font-medium whitespace-nowrap',
+                                  getLevelColor(log.level)
+                                )}
+                              >
+                                [{levelText}]
+                              </span>
+                            </div>
+                            <div className="flex items-center">
+                              <span
+                                data-log-module="true"
+                                data-log-module-default={!moduleTextStyle ? 'true' : undefined}
+                                title={`${moduleDisplayName}（${log.module}）`}
+                                className="inline-block max-w-full truncate rounded px-1.5 py-0.5 text-xs leading-tight"
+                                style={moduleTextStyle}
+                              >
+                                {moduleDisplayName}
+                              </span>
+                            </div>
+                            <div
+                              data-log-message="true"
+                              className="text-foreground/90 text-xs leading-relaxed break-words whitespace-pre-wrap"
+                            >
+                              {log.message}
+                            </div>
+                          </div>
+                        )}
                       </div>
-
-                      {/* 平板/桌面端：水平布局 */}
-                      <div className={cn('hidden items-start sm:flex', logColumnLayout.gapClass)}>
-                        {/* 时间戳 */}
-                        <span
-                          className={cn(
-                            'flex-shrink-0 text-gray-500 dark:text-gray-600',
-                            logColumnLayout.timestampClass
-                          )}
-                          style={{ width: timestampWidth }}
-                        >
-                          {timestampText}
-                        </span>
-
-                        {/* 日志级别 */}
-                        <span
-                          className={cn(
-                            'flex-shrink-0 font-semibold',
-                            logColumnLayout.levelClass,
-                            getLevelColor(log.level)
-                          )}
-                          style={{ width: levelWidth }}
-                        >
-                          [{levelText}]
-                        </span>
-
-                        {/* 模块名 */}
-                        <span
-                          className={cn(
-                            'flex-shrink-0 truncate',
-                            logColumnLayout.moduleClass,
-                            !moduleTextStyle && 'text-cyan-400 dark:text-cyan-500'
-                          )}
-                          style={{ ...moduleTextStyle, width: moduleWidth }}
-                        >
-                          {getModuleDisplayName(log)}
-                        </span>
-
-                        {/* 消息内容 */}
-                        <span
-                          className={cn(
-                            'flex-1 break-words whitespace-pre-wrap',
-                            !moduleTextStyle && 'text-gray-300 dark:text-gray-400'
-                          )}
-                          style={moduleTextStyle}
-                        >
-                          {log.message}
-                        </span>
-                      </div>
-                    </div>
-                  )
-                })
+                    )
+                  })}
+                </div>
               )}
             </div>
           </div>
         </Card>
+
+        {/* 悬浮回到底部跟随胶囊 */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+          <AnimatePresence>
+            {!autoScroll && filteredLogs.length > 0 && (
+              <motion.button
+                key="log-follow-pill"
+                type="button"
+                data-log-follow-pill="true"
+                onClick={handleJumpToLatest}
+                initial={motionEnabled ? { opacity: 0, y: 12, scale: 0.94 } : false}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={motionEnabled ? { opacity: 0, y: 10, scale: 0.94 } : undefined}
+                transition={transitions.snappy}
+                className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
+              >
+                <ArrowDown className="size-3.5" aria-hidden="true" />
+                <span>回到最新日志</span>
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </div>
       </div>
     </div>
   )
@@ -1012,245 +1168,94 @@ export function LogViewerPage({ defaultTab }: LogViewerPageProps) {
   )
   // 手机上三个入口各自展示对应页面，避免上次的桌面页签覆盖入口选择。
   const activeTab = isMobileViewport ? (defaultTab ?? 'terminal') : desktopActiveTab
-  const [topbarTabsRoot, setTopbarTabsRoot] = useState<HTMLElement | null>(null)
-  // 千禧顶栏始终用图标模式，初始即取紧凑态，避免先渲染完整文字再收窄造成顶栏跳动。
-  const [topbarTabsCompact, setTopbarTabsCompact] = useState(
-    () => document.documentElement.dataset.dashboardStyle === 'millennium'
-  )
-  const topbarTabsCompactRef = useRef(false)
   const [reasoningToolbarVisible, setReasoningToolbarVisible] = useState(activeTab === 'reasoning')
-  const [showSwitchHint, setShowSwitchHint] = useState(() =>
-    typeof window === 'undefined'
-      ? false
-      : localStorage.getItem(LOG_VIEWER_SWITCH_HINT_DISMISSED_KEY) !== 'true'
-  )
   const toolbarContainerId = 'log-terminal-toolbar'
-  const topbarTabsContainerId = 'log-viewer-topbar-tabs'
-  const reasoningTopbarActionsContainerId = 'reasoning-topbar-actions'
-
-  useEffect(() => {
-    const frameId = requestAnimationFrame(() => {
-      setTopbarTabsRoot(document.getElementById(topbarTabsContainerId))
-    })
-
-    return () => cancelAnimationFrame(frameId)
-  }, [])
-
-  useEffect(() => {
-    topbarTabsCompactRef.current = topbarTabsCompact
-  }, [topbarTabsCompact])
+  const statusContainerId = 'log-viewer-status'
 
   useEffect(() => {
     if (isMobileViewport) return
     localStorage.setItem(LOG_VIEWER_ACTIVE_TAB_KEY, activeTab)
   }, [activeTab, isMobileViewport])
 
-  useEffect(() => {
-    if (!topbarTabsRoot) return
-
-    let frameId = 0
-    const updateCompactState = () => {
-      cancelAnimationFrame(frameId)
-      frameId = requestAnimationFrame(() => {
-        const workspaceTabs = document.querySelector('[data-dashboard-workspace-tabs="true"]')
-        const workspaceTabsMeasure = document.querySelector(
-          '[data-dashboard-workspace-tabs-measure="true"]'
-        )
-        const measureEl = topbarTabsRoot.querySelector('[data-log-viewer-switcher-measure="true"]')
-        if (
-          !(workspaceTabs instanceof HTMLElement) ||
-          !(workspaceTabsMeasure instanceof HTMLElement) ||
-          !(measureEl instanceof HTMLElement)
-        ) {
-          setTopbarTabsCompact(false)
-          return
-        }
-
-        const rootRect = topbarTabsRoot.getBoundingClientRect()
-        // 千禧顶栏的页签参与正常布局，保持图标模式，不使用绝对定位布局的间距判定。
-        if (document.documentElement.dataset.dashboardStyle === 'millennium') {
-          setTopbarTabsCompact(true)
-          return
-        }
-        const measureRect = measureEl.getBoundingClientRect()
-        const workspaceRect = workspaceTabs.getBoundingClientRect()
-        const workspaceMeasureRect = workspaceTabsMeasure.getBoundingClientRect()
-        const fullWorkspaceTabsLeft = workspaceRect.right - workspaceMeasureRect.width
-        const gap = fullWorkspaceTabsLeft - (rootRect.left + measureRect.width)
-        const threshold = topbarTabsCompactRef.current
-          ? TOPBAR_SWITCH_EXPAND_GAP
-          : TOPBAR_SWITCH_COMPACT_GAP
-        setTopbarTabsCompact(gap < threshold)
-      })
-    }
-
-    updateCompactState()
-    window.addEventListener('resize', updateCompactState)
-
-    const resizeObserver = new ResizeObserver(updateCompactState)
-    resizeObserver.observe(document.body)
-    resizeObserver.observe(topbarTabsRoot)
-
-    const workspaceTabs = document.querySelector('[data-dashboard-workspace-tabs="true"]')
-    if (workspaceTabs instanceof HTMLElement) {
-      resizeObserver.observe(workspaceTabs)
-    }
-    const workspaceTabsMeasure = document.querySelector(
-      '[data-dashboard-workspace-tabs-measure="true"]'
-    )
-    if (workspaceTabsMeasure instanceof HTMLElement) {
-      resizeObserver.observe(workspaceTabsMeasure)
-    }
-
-    return () => {
-      cancelAnimationFrame(frameId)
-      window.removeEventListener('resize', updateCompactState)
-      resizeObserver.disconnect()
-    }
-  }, [activeTab, reasoningToolbarVisible, topbarTabsRoot])
-
-  const renderTopbarSwitcherMeasure = () => {
-    return (
-      <div
-        data-log-viewer-switcher-measure="true"
-        aria-hidden="true"
-        className="pointer-events-none invisible absolute top-0 left-0 flex min-w-0 items-center gap-2"
-      >
-        <div className="bg-muted text-muted-foreground inline-flex h-9 items-center justify-center rounded-lg p-1">
-          <div className="inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium whitespace-nowrap">
-            <Terminal className="h-4 w-4" />
-            <span>终端</span>
-          </div>
-          <div className="inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium whitespace-nowrap">
-            <BrainCircuit className="h-4 w-4" />
-            <span>推理过程</span>
-          </div>
-          <div className="inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1 text-sm font-medium whitespace-nowrap">
-            <BarChart3 className="h-4 w-4" />
-            <span>详细统计</span>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  const renderTabSwitcher = (includeTopbarActions = false, compact = false) => {
-    const labelClassName = compact
-      ? includeTopbarActions
-        ? 'pointer-events-none absolute top-full left-1/2 z-50 mt-2 origin-top -translate-x-1/2 scale-y-0 whitespace-nowrap rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground opacity-0 shadow-md transition-[transform,opacity] duration-150 group-hover:scale-y-100 group-hover:opacity-100 group-focus-visible:scale-y-100 group-focus-visible:opacity-100 motion-reduce:transition-none'
-        : 'sr-only'
-      : undefined
-    const triggerClassName = cn('group relative gap-1.5', includeTopbarActions && compact && 'h-9 w-9 p-0')
-
-    return (
-      <div className="flex min-w-0 items-center gap-2">
-        <TabsList
-          data-log-viewer-switcher={includeTopbarActions ? 'true' : undefined}
-          data-log-viewer-switcher-compact={includeTopbarActions && compact ? 'true' : undefined}
-        >
-          <TabsTrigger value="terminal" size={includeTopbarActions ? 'sm' : 'default'} className={triggerClassName} aria-label="终端">
-            <Terminal className="h-4 w-4 shrink-0" />
-            <span className={labelClassName}>终端</span>
-          </TabsTrigger>
-          <TabsTrigger value="reasoning" size={includeTopbarActions ? 'sm' : 'default'} className={triggerClassName} aria-label="推理过程">
-            <BrainCircuit className="h-4 w-4 shrink-0" />
-            <span className={labelClassName}>推理过程</span>
-          </TabsTrigger>
-          <TabsTrigger value="statistics" size={includeTopbarActions ? 'sm' : 'default'} className={triggerClassName} aria-label="详细统计">
-            <BarChart3 className="h-4 w-4 shrink-0" />
-            <span className={labelClassName}>详细统计</span>
-          </TabsTrigger>
-        </TabsList>
-        {includeTopbarActions && (
-          <div id={reasoningTopbarActionsContainerId} className="hidden items-center sm:flex" />
-        )}
-      </div>
-    )
-  }
-  const topbarTabsPortal = topbarTabsRoot
-    ? createPortal(
-        <>
-          {renderTabSwitcher(true, topbarTabsCompact)}
-          {renderTopbarSwitcherMeasure()}
-        </>,
-        topbarTabsRoot
-      )
-    : null
-  const dismissSwitchHint = () => {
-    localStorage.setItem(LOG_VIEWER_SWITCH_HINT_DISMISSED_KEY, 'true')
-    setShowSwitchHint(false)
-  }
-
   return (
     <Tabs
       value={activeTab}
       onValueChange={(value) => setActiveTab(value as LogViewerTab)}
-      className="flex h-full min-h-0 flex-col overflow-hidden"
+      data-log-viewer="true"
+      className="flex h-full min-h-0 flex-col overflow-hidden p-2 sm:p-3 lg:px-4 lg:pt-3 lg:pb-4"
     >
-      {topbarTabsPortal}
-      <div
-        className={cn(
-          // 工具栏容器里没有内容时整行收起，避免只剩一条分隔线；
-          // 推理过程的「返回观察」键在桌面端放进顶栏，这一行只在移动端保留
-          'flex shrink-0 items-center gap-2 border-b px-3 py-1 has-[>:empty]:hidden sm:has-[[data-reasoning-toolbar-mobile-only]]:hidden lg:px-4',
-          ((activeTab === 'reasoning' && !reasoningToolbarVisible) || activeTab === 'statistics') &&
-            'hidden'
-        )}
-      >
-        <div id={toolbarContainerId} className="flex min-w-0 flex-1 justify-end" />
-      </div>
-      {showSwitchHint && (
-        // 提示说的是桌面顶栏的切换，手机上切换就在页面顶部，不需要这条提示
-        <div className="shrink-0 border-b px-3 py-2 max-lg:hidden lg:px-4">
-          <div className="border-primary/30 bg-primary/5 flex items-start gap-2 rounded-md border px-3 py-2 text-sm">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-foreground font-medium">小提示</span>
-              <span className="text-muted-foreground">
-                可以在顶栏切换「终端」「推理过程」和「详细统计」。
-              </span>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 shrink-0"
-              onClick={dismissSwitchHint}
-              title="关闭提示"
-              aria-label="关闭提示"
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
-      )}
-
-      <TabsContent value="terminal" className="m-0 min-h-0 flex-1 overflow-hidden">
-        <LogTerminalPane
-          toolbarContainerId={toolbarContainerId}
-          toolbarVisible={activeTab === 'terminal'}
-        />
-      </TabsContent>
-      <TabsContent value="reasoning" className="m-0 min-h-0 flex-1 overflow-hidden p-1">
-        <ReasoningProcessPage
-          embedded
-          toolbarContainerId={toolbarContainerId}
-          toolbarVisible={activeTab === 'reasoning'}
-          // 顶栏操作位随页签一起挂进顶栏，挂好之后再把容器交给推理过程页，否则它首次查找时容器还不存在
-          topbarActionsContainerId={topbarTabsRoot ? reasoningTopbarActionsContainerId : undefined}
-          onToolbarContentVisibleChange={setReasoningToolbarVisible}
-        />
-      </TabsContent>
-      <TabsContent value="statistics" className="m-0 min-h-0 flex-1 overflow-y-auto">
-        <Suspense
-          fallback={
-            <div className="text-muted-foreground flex h-full items-center justify-center text-sm">
-              正在加载详细统计…
-            </div>
-          }
+      {/* 终端、推理过程、详细统计是页面级切换：标签压在面板上沿；手机上三个入口各自独立，不显示标签行 */}
+      <div className="shrink-0 max-lg:hidden">
+        <DashboardFolderTabBar
+          aria-label="日志视图"
+          trailing={<div id={statusContainerId} className="flex items-center" />}
         >
-          <StatisticsPage />
-        </Suspense>
-      </TabsContent>
+          <DashboardFolderTab value="terminal" icon={<Terminal />}>
+            终端
+          </DashboardFolderTab>
+          <DashboardFolderTab value="reasoning" icon={<BrainCircuit />}>
+            推理过程
+          </DashboardFolderTab>
+          <DashboardFolderTab value="statistics" icon={<BarChart3 />}>
+            详细统计
+          </DashboardFolderTab>
+        </DashboardFolderTabBar>
+      </div>
+
+      <DashboardFolderPanel
+        data-log-viewer-panel="true"
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:p-3"
+      >
+        <div
+          className={cn(
+            // 工具栏容器里没有内容时整行收起
+            'flex shrink-0 items-center has-[>:empty]:hidden',
+            activeTab === 'reasoning' && !reasoningToolbarVisible && 'hidden'
+          )}
+        >
+          <div id={toolbarContainerId} className="flex min-w-0 flex-1" />
+        </div>
+
+        <TabsContent value="terminal" className="m-0 min-h-0 flex-1 overflow-hidden">
+          <LogTerminalPane
+            toolbarContainerId={toolbarContainerId}
+            statusContainerId={statusContainerId}
+            toolbarVisible={activeTab === 'terminal'}
+          />
+        </TabsContent>
+        <TabsContent value="reasoning" className="m-0 min-h-0 flex-1 overflow-hidden">
+          <Suspense
+            fallback={
+              <div className="text-muted-foreground flex h-full items-center justify-center text-sm">
+                正在加载推理过程…
+              </div>
+            }
+          >
+            <ReasoningProcessPage
+              embedded
+              toolbarContainerId={toolbarContainerId}
+              statusContainerId={statusContainerId}
+              toolbarVisible={activeTab === 'reasoning'}
+              onToolbarContentVisibleChange={setReasoningToolbarVisible}
+            />
+          </Suspense>
+        </TabsContent>
+        <TabsContent value="statistics" className="m-0 min-h-0 flex-1 overflow-y-auto">
+          <Suspense
+            fallback={
+              <div className="text-muted-foreground flex h-full items-center justify-center text-sm">
+                正在加载详细统计…
+              </div>
+            }
+          >
+            <StatisticsPage
+              embedded
+              toolbarContainerId={toolbarContainerId}
+              toolbarVisible={activeTab === 'statistics'}
+            />
+          </Suspense>
+        </TabsContent>
+      </DashboardFolderPanel>
     </Tabs>
   )
 }

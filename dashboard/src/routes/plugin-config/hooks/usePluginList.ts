@@ -47,7 +47,15 @@ export interface PluginUpdateState {
 }
 
 export interface PluginListGroup {
-  key: 'success' | 'loading' | 'offline' | 'failed' | 'disabled' | 'inactive' | 'stopped' | 'not_loaded'
+  key:
+    | 'success'
+    | 'loading'
+    | 'offline'
+    | 'failed'
+    | 'disabled'
+    | 'inactive'
+    | 'stopped'
+    | 'not_loaded'
   label: string
   dotClassName: string
   plugins: InstalledPlugin[]
@@ -131,7 +139,9 @@ export function usePluginList() {
   const [checkingUpdates, setCheckingUpdates] = useState(!initialTarget.pluginId)
   const updateCheckStartedRef = useRef(false)
   const initialTargetHandledRef = useRef(false)
-  const installedRequestRef = useRef(0)
+  const refreshGenerationRef = useRef(0)
+  const refreshRequestRef = useRef<Promise<void> | null>(null)
+  const refreshPendingRef = useRef(false)
   const runtimeSubscriptionRef = useRef(0)
 
   const openPluginConfig = (plugin: InstalledPlugin, tabId?: string | null) => {
@@ -190,37 +200,50 @@ export function usePluginList() {
     }
   }
 
-  // 加载插件列表（含深链接自动选中）
-  const refreshPlugins = async (background = false) => {
-    const requestId = ++installedRequestRef.current
+  // 首次加载、手动刷新和运行时通知共用队列；请求期间的变化合并为下一轮后台刷新。
+  const refreshPlugins = (background = false): Promise<void> => {
+    refreshPendingRef.current = true
+    if (refreshRequestRef.current) return refreshRequestRef.current
+
+    const generation = refreshGenerationRef.current
     if (!background) setLoading(true)
-    try {
-      // 启停和状态通知同步刷新列表及导航，跳过缓存以获取最新运行状态。
-      const [allInstalled] = await Promise.all([
-        getInstalledPlugins({ forceRefresh: true }),
-        refreshPluginWebUI(true),
-      ])
-      if (requestId !== installedRequestRef.current) return
-      const installed = adapterOnly
-        ? allInstalled.filter((plugin) => getPluginType(plugin) === 'adapter')
-        : allInstalled
-      setPlugins(installed)
-      if (!initialTargetHandledRef.current && initialTarget.pluginId) {
-        const targetPlugin = installed.find((plugin) => plugin.id === initialTarget.pluginId)
-        if (targetPlugin) {
-          openPluginConfig(targetPlugin, initialTarget.tabId)
+    const request = (async () => {
+      try {
+        while (refreshPendingRef.current && generation === refreshGenerationRef.current) {
+          refreshPendingRef.current = false
+          // 导航单独刷新，列表不等待其请求结束；运行状态仍须跳过缓存。
+          void refreshPluginWebUI(true)
+          try {
+            const allInstalled = await getInstalledPlugins({ forceRefresh: true })
+            if (generation !== refreshGenerationRef.current) return
+            const installed = adapterOnly
+              ? allInstalled.filter((plugin) => getPluginType(plugin) === 'adapter')
+              : allInstalled
+            setPlugins(installed)
+            // 加载插件列表（含深链接自动选中）；第一轮返回即展示，不等待补刷。
+            if (!initialTargetHandledRef.current && initialTarget.pluginId) {
+              const targetPlugin = installed.find((plugin) => plugin.id === initialTarget.pluginId)
+              if (targetPlugin) {
+                openPluginConfig(targetPlugin, initialTarget.tabId)
+              }
+            }
+          } catch (error) {
+            if (generation !== refreshGenerationRef.current) return
+            toast({
+              title: '加载插件列表失败',
+              description: error instanceof Error ? error.message : '未知错误',
+              variant: 'destructive',
+            })
+          } finally {
+            if (generation === refreshGenerationRef.current) setLoading(false)
+          }
         }
+      } finally {
+        if (generation === refreshGenerationRef.current) refreshRequestRef.current = null
       }
-    } catch (error) {
-      if (requestId !== installedRequestRef.current) return
-      toast({
-        title: '加载插件列表失败',
-        description: error instanceof Error ? error.message : '未知错误',
-        variant: 'destructive',
-      })
-    } finally {
-      if (requestId === installedRequestRef.current) setLoading(false)
-    }
+    })()
+    refreshRequestRef.current = request
+    return request
   }
   const loadPlugins = () => refreshPlugins()
 
@@ -235,33 +258,24 @@ export function usePluginList() {
   useEffect(() => {
     const subscriptionId = ++runtimeSubscriptionRef.current
     let cancelled = false
-    let refreshing = false
-    let pending = false
-
-    // 合并连续注册通知；若请求期间又有变化，完成后再取一次，避免旧响应覆盖新状态。
-    const refreshFromRuntime = async () => {
-      pending = true
-      if (refreshing) return
-      refreshing = true
-      while (pending && !cancelled) {
-        pending = false
-        await refreshPlugins(true)
-      }
-      refreshing = false
-    }
     const removeListener = unifiedWsClient.addEventListener((message) => {
       if (message.domain === 'plugin_runtime' && message.topic === 'main') {
-        void refreshFromRuntime()
+        void refreshPlugins(true)
       }
     })
-    void unifiedWsClient.subscribe('plugin_runtime', 'main').then(() => {
-      if (cancelled && runtimeSubscriptionRef.current === subscriptionId) {
-        void unifiedWsClient.unsubscribe('plugin_runtime', 'main')
-      }
-    }).catch((error) => console.error('订阅插件运行状态失败:', error))
+    void unifiedWsClient
+      .subscribe('plugin_runtime', 'main')
+      .then(() => {
+        if (cancelled && runtimeSubscriptionRef.current === subscriptionId) {
+          void unifiedWsClient.unsubscribe('plugin_runtime', 'main')
+        }
+      })
+      .catch((error) => console.error('订阅插件运行状态失败:', error))
     return () => {
       cancelled = true
-      installedRequestRef.current += 1
+      refreshGenerationRef.current += 1
+      refreshPendingRef.current = false
+      refreshRequestRef.current = null
       removeListener()
       void unifiedWsClient.unsubscribe('plugin_runtime', 'main').catch((error) => {
         console.error('退订插件运行状态失败:', error)
@@ -295,11 +309,13 @@ export function usePluginList() {
 
   // 统计数据 / 状态派生
   const isPluginDisabled = (plugin: InstalledPlugin) =>
-    plugin.load_status === 'disabled' || (!plugin.load_status && (plugin.disabled === true || plugin.enabled === false))
-  const isPluginLoadSuccess = (plugin: InstalledPlugin) =>
-    plugin.load_status === 'success'
+    plugin.load_status === 'disabled' ||
+    (!plugin.load_status && (plugin.disabled === true || plugin.enabled === false))
+  const isPluginLoadSuccess = (plugin: InstalledPlugin) => plugin.load_status === 'success'
   const isPluginLoading = (plugin: InstalledPlugin) =>
-    plugin.load_status === 'loading' || plugin.load_status === 'stopping'
+    plugin.load_status === 'loading' ||
+    plugin.load_status === 'timed_out' ||
+    plugin.load_status === 'stopping'
   const isPluginOffline = (plugin: InstalledPlugin) =>
     !isPluginDisabled(plugin) && plugin.load_status === 'offline'
   const isPluginCircuitOpen = (plugin: InstalledPlugin) =>
@@ -308,8 +324,7 @@ export function usePluginList() {
     !isPluginDisabled(plugin) && plugin.circuit_status?.state === 'half_open'
   const isPluginCircuitActive = (plugin: InstalledPlugin) =>
     isPluginCircuitOpen(plugin) || isPluginCircuitHalfOpen(plugin)
-  const isPluginLoadFailed = (plugin: InstalledPlugin) =>
-    plugin.load_status === 'failed'
+  const isPluginLoadFailed = (plugin: InstalledPlugin) => plugin.load_status === 'failed'
   const isPluginVersionIncompatible = (plugin: InstalledPlugin) => {
     if (!isPluginLoadFailed(plugin)) {
       return false
@@ -326,6 +341,7 @@ export function usePluginList() {
   const disabledCount = plugins.filter(isPluginDisabled).length
   const loadSuccessCount = plugins.filter(isPluginLoadSuccess).length
   const loadingCount = plugins.filter(isPluginLoading).length
+  const timedOutCount = plugins.filter((plugin) => plugin.load_status === 'timed_out').length
   const offlineCount = plugins.filter(isPluginOffline).length
   const circuitOpenCount = plugins.filter(isPluginCircuitOpen).length
   const circuitActiveCount = plugins.filter(isPluginCircuitActive).length
@@ -334,7 +350,7 @@ export function usePluginList() {
   const showsCircuitSummary = circuitOpenCount > 0
   const modernLoadSummaryLabel = [
     `加载成功 ${loadSuccessCount} 个`,
-    `加载中 ${loadingCount} 个`,
+    `加载中 ${loadingCount} 个${timedOutCount > 0 ? `（其中超时 ${timedOutCount} 个，仍在等待）` : ''}`,
     offlineCount > 0 ? `已离线 ${offlineCount} 个` : '',
     showsCircuitSummary ? `熔断中 ${circuitOpenCount} 个` : '',
     `加载失败 ${loadFailedCount} 个`,
@@ -345,7 +361,7 @@ export function usePluginList() {
     `已安装 ${installedCount} 个插件`,
     `已启用 ${enabledCount} 个`,
     `已禁用 ${disabledCount} 个`,
-    `加载中 ${loadingCount} 个`,
+    `加载中 ${loadingCount} 个${timedOutCount > 0 ? `（其中超时 ${timedOutCount} 个，仍在等待）` : ''}`,
     offlineCount > 0 ? `已离线 ${offlineCount} 个` : '',
     showsCircuitSummary ? `熔断中 ${circuitOpenCount} 个` : '',
     `启动失败 ${loadFailedCount} 个`,
@@ -356,8 +372,11 @@ export function usePluginList() {
   const getPluginStatusBarClassName = (plugin: InstalledPlugin) =>
     getPluginStatusMeta(plugin).dotClassName
   const getPluginStatusLabel = (plugin: InstalledPlugin) =>
-    isPluginLoadSuccess(plugin) ? '已启用' : isPluginLoadFailed(plugin) && !isPluginCircuitActive(plugin)
-      ? '启动失败' : getPluginStatusMeta(plugin).label
+    isPluginLoadSuccess(plugin)
+      ? '已启用'
+      : isPluginLoadFailed(plugin) && !isPluginCircuitActive(plugin)
+        ? '启动失败'
+        : getPluginStatusMeta(plugin).label
   const getPluginStatusMeta = (plugin: InstalledPlugin): PluginStatusMeta => {
     if (isPluginDisabled(plugin)) {
       return { dotClassName: 'bg-muted-foreground/45', label: '已禁用', showsBadge: false }
@@ -376,6 +395,14 @@ export function usePluginList() {
         dotClassName: 'bg-yellow-500',
         label: '半开测试',
         badgeClassName: 'border-yellow-600 text-yellow-700',
+        icon: 'warning' as const,
+      }
+    }
+    if (plugin.load_status === 'timed_out') {
+      return {
+        dotClassName: 'bg-amber-500',
+        label: '加载超时，仍在等待',
+        badgeClassName: 'border-amber-600 text-amber-700',
         icon: 'warning' as const,
       }
     }
@@ -401,7 +428,12 @@ export function usePluginList() {
     if (!isPluginLoadFailed(plugin)) {
       return {
         dotClassName: 'bg-slate-500',
-        label: plugin.load_status === 'inactive' ? '未激活' : plugin.load_status === 'stopped' ? '运行时未启动' : '尚未加载',
+        label:
+          plugin.load_status === 'inactive'
+            ? '未激活'
+            : plugin.load_status === 'stopped'
+              ? '运行时未启动'
+              : '尚未加载',
         badgeClassName: 'border-slate-500 text-slate-600',
       }
     }
@@ -425,6 +457,7 @@ export function usePluginList() {
     )
   }
   const getPluginUpdateState = (plugin: InstalledPlugin): PluginUpdateState => {
+    if (plugin.builtin) return { canUpdate: false, hasUpdate: false, title: '内置插件随本体更新' }
     if (checkingUpdates) {
       return { canUpdate: false, hasUpdate: false, title: '正在检查更新' }
     }
@@ -515,7 +548,12 @@ export function usePluginList() {
     try {
       const toggleResult = await togglePlugin(plugin.id)
       toast({
-        title: toggleResult.runtime_status === 'stopped' ? '启停配置已保存' : toggleResult.enabled ? '插件已启动' : '插件已关闭',
+        title:
+          toggleResult.runtime_status === 'stopped'
+            ? '启停配置已保存'
+            : toggleResult.enabled
+              ? '插件已启动'
+              : '插件已关闭',
         description: toggleResult.message || `${plugin.manifest.name} 状态已更新`,
       })
       await loadPlugins()
@@ -530,11 +568,16 @@ export function usePluginList() {
     }
   }
 
+  // 取列表里的最新插件对象；列表里没有时沿用打开时的快照
+  const liveSelectedPlugin = selectedPlugin
+    ? (plugins.find((plugin) => plugin.id === selectedPlugin.id) ?? selectedPlugin)
+    : null
+
   return {
     // 列表 / 选中
     plugins,
     loading,
-    selectedPlugin,
+    selectedPlugin: liveSelectedPlugin,
     selectedPluginTab,
     openPluginConfig,
     closePluginConfig,

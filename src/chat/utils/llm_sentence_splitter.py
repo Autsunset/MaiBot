@@ -5,6 +5,7 @@ from typing import List, Tuple
 import json
 import re
 
+from src.common.llm_json import parse_llm_json
 from src.common.logger import get_logger
 from src.common.prompt_i18n import load_prompt
 from src.services.llm_service import LLMServiceClient
@@ -14,16 +15,6 @@ logger = get_logger("llm_sentence_splitter")
 _BOUNDARY_PATTERN = re.compile(r'(?:[。！？!?；;，,]|\.(?=\s|$))[”’"」』）)\]]*[ \t]*|\n+')
 _SHORT_TEXT_LIMIT = 40
 _MAX_BOUNDARIES = 64
-
-
-def _normalize_json_payload(payload: str) -> str:
-    """去除模型偶尔添加的 Markdown JSON 代码块包装。"""
-    normalized = payload.strip()
-    if normalized.startswith("```json") and normalized.endswith("```"):
-        return normalized[7:-3].strip()
-    if normalized.startswith("```") and normalized.endswith("```"):
-        return normalized[3:-3].strip()
-    return normalized
 
 
 def _extract_trailing_comma(sentence: str) -> Tuple[str, str]:
@@ -37,7 +28,7 @@ def _extract_trailing_comma(sentence: str) -> Tuple[str, str]:
 
 def _parse_boundary_selection(payload: str, candidate_count: int) -> List[int]:
     try:
-        selection = json.loads(_normalize_json_payload(payload))
+        selection = parse_llm_json(payload)
     except json.JSONDecodeError as exc:
         raise ValueError("LLM 断句结果不是合法的边界选择 JSON") from exc
     if not isinstance(selection, dict) or set(selection) != {"break_after"}:

@@ -4,13 +4,15 @@
 """
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from enum import Enum
+from typing import Any, Dict, List, Literal, Optional, Set
 import asyncio
 import json
 import time
 import weakref
 
 from src.common.logger import get_logger
+from src.common.runtime_loop import run_on_main_loop
 from src.maisaka.context.usage import ContextSectionUsage
 from src.maisaka.display.display_utils import format_tool_call_for_display
 
@@ -20,19 +22,27 @@ MONITOR_DOMAIN = "maisaka_monitor"
 MONITOR_TOPIC = "main"
 NON_PERSISTED_EVENTS = {"stage.status", "stage.removed", "stage.snapshot"}
 
-# asyncio.Lock 绑定事件循环，按循环分别持有，循环销毁后自动回收
-_broadcast_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+class _BroadcastLocks:
+    def __init__(self) -> None:
+        self.write = asyncio.Lock()
+        self.send = asyncio.Lock()
 
 
-def _get_broadcast_lock() -> asyncio.Lock:
-    """获取当前事件循环的广播锁。"""
+# asyncio.Lock 绑定事件循环，最后一个使用者退出后即可回收。
+_broadcast_locks: "weakref.WeakValueDictionary[asyncio.AbstractEventLoop, _BroadcastLocks]" = weakref.WeakValueDictionary()
+_detached_broadcasts: Set[asyncio.Task[None]] = set()
+
+
+def _get_broadcast_locks() -> _BroadcastLocks:
+    """获取当前事件循环的写入锁和广播锁。"""
 
     loop = asyncio.get_running_loop()
-    lock = _broadcast_locks.get(loop)
-    if lock is None:
-        lock = asyncio.Lock()
-        _broadcast_locks[loop] = lock
-    return lock
+    locks = _broadcast_locks.get(loop)
+    if locks is None:
+        locks = _BroadcastLocks()
+        _broadcast_locks[loop] = locks
+    return locks
 
 
 def _normalize_payload_value(value: Any) -> Any:
@@ -169,7 +179,7 @@ def _serialize_message(message: Any) -> Dict[str, Any]:
         return serialized
 
     raw_role = getattr(message, "role", "unknown")
-    role_str = raw_role.value if hasattr(raw_role, "value") else str(raw_role)
+    role_str = str(raw_role.value) if isinstance(raw_role, Enum) else str(raw_role)
 
     serialized = {
         "role": role_str,
@@ -237,6 +247,8 @@ def _serialize_tool_results(tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]
             "stop_after_execution": bool(tool.get("stop_after_execution", False)),
             "duration_ms": float(tool.get("duration_ms", 0.0) or 0.0),
             "summary": str(tool.get("summary", "")),
+            "reply_schedule": _normalize_payload_value(tool.get("reply_schedule")),
+            "reply_supplement": _normalize_payload_value(tool.get("reply_supplement")),
         }
         detail = tool.get("detail")
         for key in ("started_at", "ended_at"):
@@ -371,27 +383,103 @@ def _serialize_planner_block(
     }
 
 
+def _focus_message_payload(event: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """成员消息另存一份组级观察记录，保留来源并隔离各聊天的消息编号。"""
+    if event not in {"message.ingested", "message.sent", "message.updated"}:
+        return None
+    from src.chat.heart_flow.heartflow_manager import heartflow_manager
+
+    runtime = heartflow_manager.heartflow_chat_list.get(data["session_id"])
+    if runtime is None or runtime._focus_group is None:
+        return None
+    group = runtime._focus_group
+    payload = {
+        **data,
+        "session_id": group.monitor_id,
+        "session_name": group.monitor_name,
+        "source_session_id": runtime.session_id,
+        "source_session_name": runtime.session_name,
+        "speaker_name": f"{runtime.session_name} · {data['speaker_name']}",
+        "message_id": f"{runtime.session_id}:{data['message_id']}",
+        "platform": "", "group_id": None, "user_id": None, "is_group_chat": False,
+    }
+    if data.get("reply_to"):
+        payload["reply_to"] = {
+            **data["reply_to"],
+            "message_id": f"{runtime.session_id}:{data['reply_to']['message_id']}",
+        }
+    return payload
+
+
+async def _send_monitor_event(event: str, data: Dict[str, Any]) -> None:
+    from src.webui.routers.websocket.manager import websocket_manager
+
+    await websocket_manager.broadcast_to_topic(
+        domain=MONITOR_DOMAIN,
+        topic=MONITOR_TOPIC,
+        event=event,
+        data=data,
+    )
+
+
+async def _record_and_send(event: str, payloads: List[Dict[str, Any]]) -> None:
+    """串行写 SQLite，按提交顺序广播，允许下一次写入与当前发送重叠。"""
+    from .event_store import record_monitor_event
+
+    locks = _get_broadcast_locks()
+    for payload in payloads:
+        async with locks.write:
+            prepared = await asyncio.to_thread(record_monitor_event, event, payload)
+            event_id = prepared.get("event_id")
+            if type(event_id) is not int or event_id <= 0:
+                raise RuntimeError(f"监控事件 event_id 无效: {event_id!r}")
+        # 释放写锁后立即排入广播锁，保持提交顺序，允许数据库编号跳号。
+        async with locks.send:
+            await _send_monitor_event(event, prepared)
+
+
+def _finish_detached_broadcast(task: asyncio.Task[None]) -> None:
+    _detached_broadcasts.discard(task)
+    if not task.cancelled():
+        try:
+            task.result()
+        except Exception:
+            logger.exception("调用方取消后，监控事件持久化或广播失败")
+
+
+async def _persist_and_broadcast(event: str, payloads: List[Dict[str, Any]]) -> None:
+    """取消调用方时，已交给工作线程的写入及其广播仍需完成。"""
+    task = asyncio.create_task(_record_and_send(event, payloads))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        _detached_broadcasts.add(task)
+        task.add_done_callback(_finish_detached_broadcast)
+        raise
+
+
 async def _broadcast(event: str, data: Dict[str, Any]) -> None:
     """通过统一 WebSocket 管理器向监控主题广播事件。"""
 
     try:
-        from src.webui.routers.websocket.manager import websocket_manager
+        if event in {"stage.status", "stage.removed"}:
+            from src.common.runtime_loop import get_main_loop
+            from src.desktop_pet.service import desktop_pet_service
+
+            loop = get_main_loop()
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(desktop_pet_service.observe_stage, dict(data))
 
         data = _enrich_session_identity(data)
-        # 写库分配 event_id 与广播须在同一临界区内完成，保证前端按 event_id 递增收到事件；
-        # 否则并发广播可能乱序，前端补发游标越过尚未送达的事件，断线重连后该事件永久丢失。
-        async with _get_broadcast_lock():
-            broadcast_data = data
-            if event not in NON_PERSISTED_EVENTS:
-                from src.maisaka.monitor.event_store import record_monitor_event
-
-                broadcast_data = await asyncio.to_thread(record_monitor_event, event, data)
-            await websocket_manager.broadcast_to_topic(
-                domain=MONITOR_DOMAIN,
-                topic=MONITOR_TOPIC,
-                event=event,
-                data=broadcast_data,
-            )
+        focus_payload = _focus_message_payload(event, data)
+        payloads = [data, focus_payload] if focus_payload is not None else [data]
+        if event in NON_PERSISTED_EVENTS:
+            locks = _get_broadcast_locks()
+            async with locks.send:
+                for payload in payloads:
+                    await _send_monitor_event(event, payload)
+            return
+        await run_on_main_loop(_persist_and_broadcast(event, payloads))
     except Exception as exc:
         logger.warning(f"MaiSaka 监控事件广播失败: {exc}", exc_info=True)
 
@@ -404,12 +492,14 @@ async def emit_session_start(
     group_id: Optional[str],
     user_id: Optional[str],
     platform: str,
+    focus_session_ids: Optional[List[str]] = None,
 ) -> None:
     """广播会话开始事件。"""
 
     await _broadcast("session.start", {
         "session_id": session_id,
         "session_name": session_name,
+        **({"focus_session_ids": list(focus_session_ids)} if focus_session_ids is not None else {}),
         "is_group_chat": is_group_chat,
         "group_id": group_id,
         "user_id": user_id,
@@ -430,12 +520,14 @@ async def emit_stage_status(
     stage_started_at: float,
     updated_at: float,
     timestamp: float,
+    focus_session_ids: Optional[List[str]] = None,
 ) -> None:
     """广播单个聊天流的当前阶段状态。"""
 
     await _broadcast("stage.status", {
         "session_id": session_id,
         "session_name": session_name,
+        **({"focus_session_ids": list(focus_session_ids)} if focus_session_ids is not None else {}),
         "stage": stage,
         "detail": detail,
         "round_text": round_text,
@@ -659,10 +751,16 @@ async def emit_planner_snapshot(
     active_tool_call_id: str = "",
     focus_scope_id: str = "",
     focus_session_ids: Optional[List[str]] = None,
+    private_screen_tool_names: Optional[List[str]] = None,
 ) -> None:
     """广播 Planner 过程或结束时的快照。"""
 
+    if private_screen_tool_names is not None:
+        planner_request_messages = planner_content = planner_reasoning = planner_prompt_html_uri = None
+        planner_tool_calls = planner_native_tool_calls = tools = None
+        active_tool_call_id = end_detail = ""
     await _broadcast(event_type, {
+        **({"private_screen_tool_names": list(private_screen_tool_names)} if private_screen_tool_names is not None else {}),
         **({"focus_scope_id": focus_scope_id, "focus_session_ids": list(focus_session_ids or [])}
            if focus_scope_id else {}),
         "session_id": session_id,
@@ -724,7 +822,6 @@ async def emit_subagent_started(
     call_id: str,
     description: str,
     granted_tools: List[str],
-    background: bool,
     max_rounds: int,
 ) -> None:
     """广播子代理任务开始；call_id 是 Planner 发起这次派发的工具调用 id。"""
@@ -735,7 +832,6 @@ async def emit_subagent_started(
         "call_id": call_id,
         "description": _clip_subagent_event_text(description, SUBAGENT_EVENT_TEXT_MAX_CHARS),
         "granted_tools": list(granted_tools),
-        "background": background,
         "max_rounds": max_rounds,
         "timestamp": time.time(),
     })

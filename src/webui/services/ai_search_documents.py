@@ -8,7 +8,6 @@ import re
 import time
 
 import httpx
-import jieba
 
 from src.common.logger import get_logger
 from src.common.http_client import get_shared_ssl_context_async
@@ -17,8 +16,8 @@ from .ai_search_models import AISearchCandidate
 
 logger = get_logger("webui.ai_search")
 
-OFFICIAL_DOCS_BUNDLE_URL = "https://docs.mai-mai.org/llms-full.txt"
-OFFICIAL_DOCS_BASE_URL = "https://docs.mai-mai.org"
+OFFICIAL_DOCS_BASE_URL = "https://docs.maibot.chat"
+OFFICIAL_DOCS_BUNDLE_URL = f"{OFFICIAL_DOCS_BASE_URL}/llms-full.txt"
 OFFICIAL_DOCS_CACHE_TTL_SECONDS = 600.0
 OFFICIAL_DOCS_MAX_BUNDLE_SIZE = 2_000_000
 OFFICIAL_DOCS_MAX_READ_SIZE = 8_000
@@ -60,11 +59,13 @@ def _split_query_terms(query: str) -> List[str]:
         if not _CJK_PATTERN.search(token):
             terms.append(token)
             continue
+        from jieba import cut_for_search
+
         # 只保留两个字以上的中文词；原始整段也保留，以便命中完全一致的短语
         terms.append(token)
         terms.extend(
             word
-            for word in jieba.lcut_for_search(token)
+            for word in cut_for_search(token)
             if len(word) >= 2 and _CJK_PATTERN.search(word) and word not in _QUERY_STOP_WORDS
         )
     return [term for term in dict.fromkeys(terms) if term not in _QUERY_STOP_WORDS]
@@ -190,17 +191,15 @@ class AISearchDocumentStore:
             )
         return results
 
-    async def read_official_docs(self, paths: Any, offset: int = 0) -> List[Dict[str, Any]]:
+    async def read_official_docs(self, paths: List[str], offset: int = 0) -> List[Dict[str, Any]]:
         """按路径从指定偏移读取官方文档正文，并限制单次返回长度。"""
 
-        if not isinstance(paths, list):
-            return []
         documents = await self._load_official_docs()
         document_map = {document.path: document for document in documents}
         results: List[Dict[str, Any]] = []
         seen_paths: set[str] = set()
         for raw_path in paths:
-            path = str(raw_path).strip()
+            path = raw_path.strip()
             document = document_map.get(path)
             if document is None or path in seen_paths:
                 continue
@@ -236,12 +235,6 @@ class AISearchDocumentStore:
             for source_id in source_ids
             if source_id in document_map
         ]
-
-    def prewarm_official_docs(self) -> None:
-        """在后台提前下载或刷新官方文档包，不等待结果。"""
-
-        if not self._is_official_docs_cache_fresh():
-            self._ensure_official_docs_refresh()
 
     def _is_official_docs_cache_fresh(self) -> bool:
         """判断官方文档缓存是否仍在有效期内。"""
@@ -287,6 +280,9 @@ class AISearchDocumentStore:
         ) as client:
             response = await client.get(OFFICIAL_DOCS_BUNDLE_URL)
             response.raise_for_status()
+        media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media_type in {"text/html", "application/xhtml+xml"}:
+            raise ValueError("官方文档包端点返回了网页")
         if len(response.content) > OFFICIAL_DOCS_MAX_BUNDLE_SIZE:
             raise ValueError("官方文档包大小超出限制")
         documents = await asyncio.to_thread(self._parse_official_docs_bundle, response.text)

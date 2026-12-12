@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -9,10 +9,14 @@ from src.emoji_system import emoji_manager
 @pytest.fixture
 def manager(monkeypatch):
     value = emoji_manager.EmojiManager.__new__(emoji_manager.EmojiManager)
-    value.emojis = [SimpleNamespace(description="old", query_count=0, register_time=None)]
+    value.emojis = [SimpleNamespace(file_hash="old", description="old", query_count=0, register_time=None)]
     value._emoji_num = 1
     value.unregister_emoji = Mock(return_value=True)
     value.register_emoji_to_db = Mock(return_value="registered")
+    db = MagicMock()
+    db.return_value.__enter__.return_value.exec.return_value.all.return_value = ["old"]
+    monkeypatch.setattr(emoji_manager, "get_db_session", db)
+    monkeypatch.setattr("src.emoji_system.semantic_match.schedule_emoji_index", Mock())
     prompt = SimpleNamespace(add_context=Mock())
     monkeypatch.setattr(emoji_manager.prompt_manager, "get_prompt", lambda _: prompt)
     monkeypatch.setattr(emoji_manager.prompt_manager, "render_prompt", AsyncMock(return_value="prompt"))
@@ -27,10 +31,14 @@ def manager(monkeypatch):
 async def test_replacement_distinguishes_policy_skip_from_error(monkeypatch, manager, decision, expected):
     client = SimpleNamespace(generate_response=AsyncMock(return_value=SimpleNamespace(response=decision)))
     monkeypatch.setattr(emoji_manager, "LLMServiceClient", lambda **_: client)
-    result = await manager._replace_an_emoji_outcome(SimpleNamespace(description="new"))
+    candidate = SimpleNamespace(file_hash="new", description="new")
+    result = await manager._replace_an_emoji_outcome(candidate)
     assert result == expected
-    assert manager.unregister_emoji.call_count == (1 if expected == "registered" else 0)
+    manager.unregister_emoji.assert_not_called()
     assert manager.register_emoji_to_db.call_count == (1 if expected == "registered" else 0)
+    if expected == "registered":
+        manager.register_emoji_to_db.assert_called_once_with(candidate, replace_hash="old")
+        assert manager.emojis == [candidate]
 
 
 @pytest.mark.asyncio
@@ -46,5 +54,6 @@ async def test_partial_replacement_is_not_a_policy_skip(manager, monkeypatch, re
     client = SimpleNamespace(generate_response=AsyncMock(return_value=SimpleNamespace(response="取消注册编号1")))
     monkeypatch.setattr(emoji_manager, "LLMServiceClient", lambda **_: client)
     manager.register_emoji_to_db.return_value = register_status
-    assert await manager._replace_an_emoji_outcome(SimpleNamespace(description="new")) == "failed"
-    manager.unregister_emoji.assert_called_once()
+    assert await manager._replace_an_emoji_outcome(SimpleNamespace(file_hash="new", description="new")) == "failed"
+    manager.unregister_emoji.assert_not_called()
+    assert manager.emojis[0].file_hash == "old"

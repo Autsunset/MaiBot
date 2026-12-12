@@ -153,6 +153,7 @@ export type GenerationAttemptSnapshot = {
   wire_request: unknown
   wire_response: unknown
   output_items: ContextItemSnapshot[]
+  content_missing?: boolean
   trace?: GenerationTraceSnapshot | null
   error?: {
     type?: string
@@ -208,6 +209,7 @@ export type ReasoningPromptListParams = {
   targetStem?: string
   page?: number
   pageSize?: number
+  signal?: AbortSignal
 }
 
 export async function listReasoningPromptFiles(
@@ -224,6 +226,7 @@ export async function listReasoningPromptFiles(
       page_size: params.pageSize ?? 50,
     },
     cache: 'no-store',
+    signal: params.signal,
     errorMessage: '加载推理过程失败',
   })
 }
@@ -232,6 +235,15 @@ export async function listReasoningPromptStages(): Promise<ReasoningPromptStages
   return backendApi.get<ReasoningPromptStagesResponse>(`${API_BASE}/stages`, {
     cache: 'no-store',
     errorMessage: '加载推理过程类型失败',
+  })
+}
+
+export async function importReasoningPrompt(
+  payload: Record<string, unknown>
+): Promise<{ stage: string; session: string; stem: string }> {
+  return backendApi.post(`${API_BASE}/import`, {
+    body: payload,
+    errorMessage: '导入推理记录失败',
   })
 }
 
@@ -282,6 +294,18 @@ export interface ReasoningToolCallRecord {
 
 export interface ReasoningToolCallRecordsResponse {
   records: ReasoningToolCallRecord[]
+}
+
+export async function listRelatedReasoningRecords(params: {
+  session: string
+  stage: string
+  stem: string
+}): Promise<ReasoningToolCallRecordsResponse> {
+  return backendApi.get<ReasoningToolCallRecordsResponse>(`${API_BASE}/related-records`, {
+    query: params,
+    cache: 'no-store',
+    errorMessage: '加载关联步骤失败',
+  })
 }
 
 /** 查找一次请求输出的工具调用里，哪些工具（如 reply）留有自己的推理过程记录。 */

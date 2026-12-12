@@ -51,6 +51,18 @@ from .v42_to_v43 import migrate_v42_to_v43
 from .v43_to_v44 import migrate_v43_to_v44
 from .v44_to_v45 import migrate_v44_to_v45
 from .v45_to_v46 import migrate_v45_to_v46
+from .v46_to_v47 import migrate_v46_to_v47
+from .v47_to_v48 import migrate_v47_to_v48
+from .v48_to_v49 import migrate_v48_to_v49
+from .v49_to_v50 import migrate_v49_to_v50
+from .v50_to_v51 import migrate_v50_to_v51
+from .v51_to_v52 import migrate_v51_to_v52
+from .v52_to_v53 import migrate_v52_to_v53
+from .v53_to_v54 import migrate_v53_to_v54
+from .v54_to_v55 import migrate_v54_to_v55
+from .v55_to_v56 import migrate_v55_to_v56
+from .v56_to_v57 import migrate_v56_to_v57
+from .v57_to_v63 import migrate_v57_to_v63
 from .version_store import SQLiteUserVersionStore
 
 EMPTY_SCHEMA_VERSION = 0
@@ -100,7 +112,23 @@ V43_SCHEMA_VERSION = 43
 V44_SCHEMA_VERSION = 44
 V45_SCHEMA_VERSION = 45
 V46_SCHEMA_VERSION = 46
-LATEST_SCHEMA_VERSION = 46
+V47_SCHEMA_VERSION = 47
+V48_SCHEMA_VERSION = 48
+V49_SCHEMA_VERSION = 49
+V50_SCHEMA_VERSION = 50
+V51_SCHEMA_VERSION = 51
+V52_SCHEMA_VERSION = 52
+V53_SCHEMA_VERSION = 53
+V54_SCHEMA_VERSION = 54
+V55_SCHEMA_VERSION = 55
+V56_SCHEMA_VERSION = 56
+V57_SCHEMA_VERSION = 57
+V58_SCHEMA_VERSION = 58
+V59_SCHEMA_VERSION = 59
+V61_SCHEMA_VERSION = 61
+V62_SCHEMA_VERSION = 62
+V63_SCHEMA_VERSION = 63
+LATEST_SCHEMA_VERSION = V63_SCHEMA_VERSION
 
 _LEGACY_V1_EXCLUSIVE_TABLES = (
     "chat_streams",
@@ -692,6 +720,14 @@ class LatestSchemaVersionDetector(BaseSchemaVersionDetector):
     def detect_version(self, snapshot: DatabaseSchemaSnapshot) -> Optional[int]:
         """检测数据库是否已经是当前最新结构。"""
 
+        if (all(snapshot.has_column("jargons", key) for key in ("scope_kind", "scope_id", "baseline_id", "archived", "revision"))
+                and snapshot.has_table("jargon_learning_records")
+                and snapshot.has_table("jargon_evidence_links")):
+            if snapshot.has_table("jargon_snapshot_members"):
+                if snapshot.has_column("jargons", "contributing_chats"):
+                    return V63_SCHEMA_VERSION if snapshot.has_column("jargons", "allow_update") else V62_SCHEMA_VERSION
+                return V61_SCHEMA_VERSION
+            return V59_SCHEMA_VERSION if snapshot.has_table("jargon_deferred_learning") else V58_SCHEMA_VERSION
         behavior_removed = not any(snapshot.has_table(table_name) for table_name in BEHAVIOR_TABLES)
         if not _detect_v37_base_schema(snapshot, behavior_removed=behavior_removed):
             return None
@@ -1988,6 +2024,80 @@ def build_default_migration_registry() -> MigrationRegistry:
                 name="v45_to_v46",
                 description="新增独立文件服务、附件归属和解析状态表。",
                 handler=migrate_v45_to_v46,
+            ),
+            MigrationStep(
+                version_from=V46_SCHEMA_VERSION,
+                version_to=V47_SCHEMA_VERSION,
+                name="v46_to_v47",
+                description="新增 WebUI 答疑会话和问答记录。",
+                handler=migrate_v46_to_v47,
+            ),
+            MigrationStep(
+                version_from=V47_SCHEMA_VERSION,
+                version_to=V48_SCHEMA_VERSION,
+                name="v47_to_v48",
+                description="新增按全部统计维度汇总的小时表，历史数据由统计任务分批回填。",
+                handler=migrate_v47_to_v48,
+            ),
+            MigrationStep(
+                version_from=V48_SCHEMA_VERSION,
+                version_to=V49_SCHEMA_VERSION,
+                name="v48_to_v49",
+                description="新增独立相通组、统一成员、共享能力与配置导入记录。",
+                handler=migrate_v48_to_v49,
+            ),
+            MigrationStep(
+                version_from=V49_SCHEMA_VERSION,
+                version_to=V50_SCHEMA_VERSION,
+                name="v49_to_v50",
+                description="新增在线聊天流迁移任务与复制来源账本。",
+                handler=migrate_v49_to_v50,
+            ),
+            MigrationStep(
+                version_from=V50_SCHEMA_VERSION,
+                version_to=V51_SCHEMA_VERSION,
+                name="v50_to_v51",
+                description="补齐已有聊天迁移账本的记录签名与目标记录索引。",
+                handler=migrate_v50_to_v51,
+            ),
+            MigrationStep(
+                version_from=V51_SCHEMA_VERSION,
+                version_to=V52_SCHEMA_VERSION,
+                name="v51_to_v52",
+                description="移除聊天迁移记录指纹，使用稳定来源记录键去重。",
+                handler=migrate_v51_to_v52,
+            ),
+            MigrationStep(
+                version_from=V52_SCHEMA_VERSION,
+                version_to=V53_SCHEMA_VERSION,
+                name="v52_to_v53",
+                description="新增 Individual，为每个平台用户建立独立个体。",
+                handler=migrate_v52_to_v53,
+            ),
+            MigrationStep(
+                version_from=V53_SCHEMA_VERSION, version_to=V54_SCHEMA_VERSION,
+                name="v53_to_v54", description="统一 Individual 人物资料，保留账号来源与合并资料审计。",
+                handler=migrate_v53_to_v54,
+            ),
+            MigrationStep(
+                version_from=V54_SCHEMA_VERSION, version_to=V55_SCHEMA_VERSION,
+                name="v54_to_v55", description="移除旧记忆点与名称设定原因字段。",
+                handler=migrate_v54_to_v55,
+            ),
+            MigrationStep(
+                version_from=V55_SCHEMA_VERSION, version_to=V56_SCHEMA_VERSION,
+                name="v55_to_v56", description="为表情包添加自动替换锁定标记。",
+                handler=migrate_v55_to_v56,
+            ),
+            MigrationStep(
+                version_from=V56_SCHEMA_VERSION, version_to=V57_SCHEMA_VERSION,
+                name="v56_to_v57", description="区分待推断词条与已判定的非黑话。",
+                handler=migrate_v56_to_v57,
+            ),
+            MigrationStep(
+                version_from=V57_SCHEMA_VERSION, version_to=V63_SCHEMA_VERSION,
+                name="v57_to_v63", description="迁移黑话作用域、原始线索、快照、推断进度和更新设置。",
+                handler=migrate_v57_to_v63,
             ),
         ]
     )

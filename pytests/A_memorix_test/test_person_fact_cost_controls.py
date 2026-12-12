@@ -1,4 +1,5 @@
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, cast
 
 import pytest
 
@@ -7,6 +8,9 @@ from src.A_memorix.core.storage.metadata_store import MetadataStore
 
 
 class _FakeMetadataStore:
+    def get_db_path(self) -> Path:
+        return Path(f"person-cost-test-{id(self)}.db")
+
     def __init__(self) -> None:
         self.episode_sources: List[str] = []
         self.profile_refreshes: List[Dict[str, str]] = []
@@ -85,7 +89,7 @@ def _build_kernel(tmp_path, config: Dict[str, Any]) -> tuple[SDKMemoryKernel, _F
     kernel.metadata_store = metadata_store  # type: ignore[assignment]
     kernel.vector_store = object()  # type: ignore[assignment]
     kernel.graph_store = object()  # type: ignore[assignment]
-    kernel.embedding_manager = object()
+    kernel.embedding_manager = cast(Any, object())
     kernel.relation_write_service = _FakeVectorResult()  # type: ignore[assignment]
     kernel.initialize = _fake_initialize  # type: ignore[method-assign]
     kernel._persist = lambda *args, **kwargs: None  # type: ignore[method-assign]

@@ -43,6 +43,7 @@ from .display_utils import (
 )
 from .preview_path_utils import build_display_path, build_file_uri, REPO_ROOT
 from .prompt_preview_logger import PromptPreviewLogger
+from .reasoning_steps import reasoning_trace_id
 
 logger = get_logger("maisaka_prompt_preview")
 
@@ -67,9 +68,9 @@ class PromptPreviewRouteTarget:
 def _build_webui_local_base_url() -> str:
     """构建终端可直接打开的本机 WebUI 地址。"""
 
-    from src.config.startup_bindings import get_local_http_base_url
+    from src.common.runtime_context import runtime_context
 
-    return get_local_http_base_url()
+    return runtime_context().public_base_url
 
 
 def _resolve_prompt_preview_route_target(file_path: Path) -> PromptPreviewRouteTarget | None:
@@ -143,17 +144,19 @@ class PromptCLIVisualizer:
     def _normalize_preview_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
         """规范化 Prompt 预览元数据，只保留 WebUI 需要稳定展示的字段。"""
 
-        if not metadata:
-            return {}
-
         normalized: dict[str, Any] = {}
+        trace_id = reasoning_trace_id.get()
+        if trace_id:
+            normalized["reasoning_trace_id"] = trace_id
+        if not metadata:
+            return normalized
         model_name = str(metadata.get("model_name") or metadata.get("model") or "").strip()
         if model_name:
             normalized["model_name"] = model_name
 
         if isinstance(metadata.get("prompt_cache_reported"), bool):
             normalized["prompt_cache_reported"] = metadata["prompt_cache_reported"]
-        for key in ("tool_choice", "request_source"):
+        for key in ("tool_choice", "request_source", "source_planner_uri", "reasoning_trace_id"):
             if isinstance(metadata.get(key), str):
                 normalized[key] = metadata[key]
 
@@ -796,7 +799,10 @@ class PromptCLIVisualizer:
     ) -> dict[str, Any]:
         """构建 Prompt 预览 JSON，供 WebUI 稳定解析展示。"""
 
-        serialized_attempts = [cls._build_generation_attempt_payload(attempt) for attempt in generation_attempts]
+        serialized_attempts = [
+            cls._build_generation_attempt_payload(attempt, keep_base64=keep_base64)
+            for attempt in generation_attempts
+        ]
         normalized_metadata = cls._normalize_preview_metadata(metadata)
         attempt_token_metadata = cls._extract_token_metadata_from_attempts(serialized_attempts)
         for token_key, token_count in attempt_token_metadata.items():
@@ -824,13 +830,41 @@ class PromptCLIVisualizer:
         return payload
 
     @classmethod
-    def _build_generation_attempt_payload(cls, attempt: GenerationAttemptInput) -> dict[str, Any]:
+    def _build_generation_attempt_payload(
+        cls,
+        attempt: GenerationAttemptInput,
+        *,
+        keep_base64: bool = False,
+    ) -> dict[str, Any]:
         """把 Attempt DTO 或已有 v6 快照规范化为 JSON-safe 结构。"""
 
         if isinstance(attempt, Mapping):
-            sanitized_attempt = cls._sanitize_provider_response_value(dict(attempt), keep_base64=False)
+            raw_attempt = dict(attempt)
+            request_items = raw_attempt.pop("request_items", None)
+            output_items = raw_attempt.pop("output_items", None)
+            sanitized_attempt = cls._sanitize_provider_response_value(raw_attempt, keep_base64=False)
             if not isinstance(sanitized_attempt, dict):
                 raise TypeError("Generation Attempt 快照必须是字典")
+            if isinstance(request_items, Sequence) and not isinstance(request_items, (str, bytes, bytearray)):
+                sanitized_attempt["request_items"] = cls.build_structured_context_item_payload(
+                    request_items,
+                    keep_base64=keep_base64,
+                )
+            elif request_items is not None:
+                sanitized_attempt["request_items"] = cls._sanitize_provider_response_value(
+                    request_items,
+                    keep_base64=keep_base64,
+                )
+            if isinstance(output_items, Sequence) and not isinstance(output_items, (str, bytes, bytearray)):
+                sanitized_attempt["output_items"] = cls.build_structured_context_item_payload(
+                    output_items,
+                    keep_base64=keep_base64,
+                )
+            elif output_items is not None:
+                sanitized_attempt["output_items"] = cls._sanitize_provider_response_value(
+                    output_items,
+                    keep_base64=keep_base64,
+                )
             return sanitized_attempt
 
         from src.llm_models.request_snapshot import serialize_generation_attempt

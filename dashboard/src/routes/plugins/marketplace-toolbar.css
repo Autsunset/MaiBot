@@ -1,0 +1,80 @@
+/* 桌面市场使用独立滚动视口；窄屏沿用页面滚动布局。 */
+.marketplace-toolbar-anchor {
+  height: 0;
+  margin: 0 !important;
+}
+
+@media (min-width: 1024px) {
+  .marketplace-toolbar-sticky {
+    position: sticky;
+    top: 8px;
+    z-index: 20;
+    pointer-events: none;
+  }
+
+  .marketplace-toolbar-sticky > [data-plugin-market-toolbar] {
+    pointer-events: auto;
+    transition-property: background-color, box-shadow, opacity, transform;
+    transition-duration: var(--motion-duration-normal, 240ms);
+    transition-timing-function: var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  [data-plugin-market-toolbar]
+    :is(
+      input,
+      [role='combobox'],
+      [data-dashboard-button],
+      [data-plugin-market-count-badge],
+      [data-plugin-market-compat] label
+    ) {
+    transition-property: background-color, color, box-shadow, opacity, transform;
+    transition-duration: var(--motion-duration-normal, 240ms);
+    transition-timing-function: var(--motion-ease, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .marketplace-toolbar-sticky > [data-compact='true'] {
+    padding: 6px 10px !important;
+  }
+
+  [data-plugin-market-toolbar][data-compact='true'] > .flex {
+    gap: 8px;
+  }
+
+  [data-plugin-market-toolbar][data-compact='true']
+    :is(input, [role='combobox'], [data-dashboard-button], [data-plugin-market-count-badge]) {
+    height: 30px !important;
+    min-height: 30px !important;
+    padding-block: 2px !important;
+    font-size: 12px !important;
+  }
+
+  [data-plugin-market-toolbar][data-compact='true'] [data-plugin-market-settings-button] {
+    width: 30px !important;
+  }
+
+  [data-plugin-market-toolbar][data-compact='true'] [data-plugin-market-controls] {
+    gap: 10px;
+    padding-left: 12px;
+  }
+
+  [data-plugin-market-toolbar][data-compact='true'] [data-plugin-market-compat] {
+    gap: 8px;
+  }
+
+  [data-plugin-market-toolbar][data-compact='true'] [data-plugin-market-compat] label {
+    font-size: 12px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marketplace-toolbar-sticky > [data-plugin-market-toolbar],
+  [data-plugin-market-toolbar] * {
+    transition: none !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  .marketplace-toolbar-sticky {
+    min-height: 0 !important;
+  }
+}

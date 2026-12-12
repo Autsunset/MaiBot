@@ -1,7 +1,7 @@
 /**
  * 模型列表获取 Hook
  */
-import { useState, useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchProviderModels, type ModelListItem } from '@/lib/config-api'
 import { resolveModelFetcherTemplate, type ProviderTemplate } from '../../providerTemplates'
 import { modelListCache, CACHE_TTL } from '../constants'
@@ -37,30 +37,29 @@ export function useModelFetcher(options: UseModelFetcherOptions): UseModelFetche
   const [fetchingModels, setFetchingModels] = useState(false)
   const [modelFetchError, setModelFetchError] = useState<string | null>(null)
   const [matchedTemplate, setMatchedTemplate] = useState<ProviderTemplate | null>(null)
+  // 切换厂商或清空时递增，丢弃过期响应，避免旧请求覆盖新列表。
+  const requestSeqRef = useRef(0)
 
   // 清空模型列表和错误状态
   const clearModels = useCallback(() => {
+    requestSeqRef.current += 1
     setAvailableModels([])
     setModelFetchError(null)
     setMatchedTemplate(null)
+    setFetchingModels(false)
   }, [])
 
   // 获取提供商的模型列表
   const fetchModelsForProvider = useCallback(
     async (providerName: string, forceRefresh = false) => {
+      const requestSeq = ++requestSeqRef.current
+      const isCurrent = () => requestSeqRef.current === requestSeq
       const config = getProviderConfig(providerName)
       if (!config?.base_url) {
         setAvailableModels([])
         setMatchedTemplate(null)
         setModelFetchError('提供商配置不完整，请先在"模型厂商设置"中配置')
-        return
-      }
-
-      // 检查 API Key 是否已配置
-      if (!config.api_key) {
-        setAvailableModels([])
-        setMatchedTemplate(null)
-        setModelFetchError('该提供商未配置 API Key，请先在"模型厂商设置"中填写')
+        setFetchingModels(false)
         return
       }
 
@@ -72,6 +71,7 @@ export function useModelFetcher(options: UseModelFetcherOptions): UseModelFetche
       if (!template?.modelFetcher) {
         setAvailableModels([])
         setModelFetchError(null)
+        setFetchingModels(false)
         return
       }
 
@@ -81,6 +81,7 @@ export function useModelFetcher(options: UseModelFetcherOptions): UseModelFetche
       if (!forceRefresh && cached && Date.now() - cached.timestamp < CACHE_TTL) {
         setAvailableModels(cached.models)
         setModelFetchError(null)
+        setFetchingModels(false)
         return
       }
 
@@ -94,10 +95,12 @@ export function useModelFetcher(options: UseModelFetcherOptions): UseModelFetche
           template.modelFetcher.parser,
           template.modelFetcher.endpoint
         )
+        if (!isCurrent()) return
         setAvailableModels(models)
         // 更新缓存
         modelListCache.set(cacheKey, { models, timestamp: Date.now() })
       } catch (error) {
+        if (!isCurrent()) return
         console.error('获取模型列表失败:', error)
         const errorMessage = (error as Error).message || '获取模型列表失败'
         // 根据错误类型提供更友好的提示
@@ -118,7 +121,7 @@ export function useModelFetcher(options: UseModelFetcherOptions): UseModelFetche
         }
         setAvailableModels([])
       } finally {
-        setFetchingModels(false)
+        if (isCurrent()) setFetchingModels(false)
       }
     },
     [getProviderConfig]

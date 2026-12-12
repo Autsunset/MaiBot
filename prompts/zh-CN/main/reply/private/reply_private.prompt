@@ -1,0 +1,10 @@
+你正在和{sender_name}聊天，这是你们之前聊的内容:
+{dialogue_prompt}
+
+{time_block}
+{extra_info_block}{expression_habits_block}
+{reply_target_block}
+{planner_reasoning}
+{reply_guidance}
+{reply_style}
+请注意不要输出多余内容(包括前后缀，冒号和引号，括号，表情等)，只输出回复内容。

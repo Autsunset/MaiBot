@@ -1,7 +1,9 @@
 import { useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import * as RadioGroupPrimitive from '@radix-ui/react-radio-group'
-import { FileArchive, Upload, X } from 'lucide-react'
+import { Check, FileArchive, Upload, X } from 'lucide-react'
+import { motion } from 'motion/react'
 
+import { useMotion } from '@/lib/motion'
 import { formatStorageBytes } from '@/lib/storage-size'
 import { cn } from '@/lib/utils'
 import { Button } from './button'
@@ -106,6 +108,66 @@ export function SelectionCard({
       </span>
       {required && <span data-selection-part="required">必选</span>}
     </label>
+  )
+}
+
+interface OptionCardProps {
+  selected: boolean
+  onSelect: () => void
+  title: ReactNode
+  description?: ReactNode
+  /** 标题左侧的图标；选中时换成主色实心底 */
+  icon?: ReactNode
+  /** 标题下方的额外内容，比如字体样张 */
+  children?: ReactNode
+  disabled?: boolean
+  className?: string
+}
+
+/** 多选一的大卡片：选中时主色边加右上角对勾，未选显示空心圆，色弱时也分得清。 */
+export function OptionCard({
+  selected,
+  onSelect,
+  title,
+  description,
+  icon,
+  children,
+  disabled,
+  className,
+}: OptionCardProps) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      disabled={disabled}
+      onClick={onSelect}
+      data-dashboard-option-card="true"
+      className={cn(
+        'bg-card hover:border-primary/70 hover:bg-accent/40 flex items-start gap-3 rounded-lg border p-4 text-left transition-[background-color,border-color,box-shadow] [transition-duration:var(--motion-duration-fast)] [transition-timing-function:var(--motion-ease)] disabled:cursor-not-allowed disabled:opacity-50',
+        selected && 'border-primary bg-primary/10 shadow-sm',
+        className
+      )}
+    >
+      {icon && (
+        <span
+          data-option-part="icon"
+          className={cn(
+            'bg-background text-muted-foreground shrink-0 rounded-md border p-2 [&_svg]:h-5 [&_svg]:w-5',
+            selected && 'border-primary bg-primary text-primary-foreground'
+          )}
+        >
+          {icon}
+        </span>
+      )}
+      <span className="min-w-0 flex-1 space-y-1">
+        <span className="block font-semibold">{title}</span>
+        {children}
+        {description && <span className="text-muted-foreground block text-sm">{description}</span>}
+      </span>
+      <span data-option-part="indicator" aria-hidden="true" data-selected={selected}>
+        {selected && <Check />}
+      </span>
+    </button>
   )
 }
 
@@ -342,9 +404,14 @@ export function SegmentedControl({
   size = 'sm',
   className,
 }: SegmentedControlProps) {
+  const { style, enabled, transitions } = useMotion()
+  const indicatorId = useId()
+  const modernGlide = style === 'modern' && enabled
+
   return (
     <RadioGroupPrimitive.Root
       data-dashboard-segmented-control="true"
+      data-modern-segmented-glide={modernGlide ? 'true' : undefined}
       className={className}
       value={value ?? ''}
       onValueChange={onValueChange}
@@ -352,18 +419,42 @@ export function SegmentedControl({
       aria-label={ariaLabel}
       orientation="horizontal"
     >
-      {options.map((option) => (
-        <RadioGroupPrimitive.Item
-          key={option.value}
-          asChild
-          value={option.value}
-          disabled={disabled || option.disabled}
-        >
-          <Button type="button" variant="outline" size={size} aria-pressed={value === option.value}>
-            {option.label}
-          </Button>
-        </RadioGroupPrimitive.Item>
-      ))}
+      {options.map((option) => {
+        const selected = value === option.value
+        return (
+          <RadioGroupPrimitive.Item
+            key={option.value}
+            asChild
+            value={option.value}
+            disabled={disabled || option.disabled}
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size={size}
+              aria-pressed={selected}
+              className={modernGlide ? 'relative overflow-visible' : undefined}
+            >
+              {modernGlide && selected && (
+                <motion.span
+                  layoutId={`segmented-pill-${indicatorId}`}
+                  data-segmented-pill="true"
+                  aria-hidden="true"
+                  transition={transitions.snappy}
+                  className="bg-background pointer-events-none absolute inset-0 z-0 rounded-md shadow-[0_1px_2px_hsl(var(--foreground)/0.12),0_0_0_1px_hsl(var(--input))] dark:bg-white/[0.12] dark:shadow-[0_1px_4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.09),0_0_0_1px_rgba(255,255,255,0.1)]"
+                />
+              )}
+              <span
+                className={
+                  modernGlide ? 'relative z-10 inline-flex items-center gap-1.5' : undefined
+                }
+              >
+                {option.label}
+              </span>
+            </Button>
+          </RadioGroupPrimitive.Item>
+        )
+      })}
     </RadioGroupPrimitive.Root>
   )
 }

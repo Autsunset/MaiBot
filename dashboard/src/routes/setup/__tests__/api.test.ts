@@ -1,3 +1,5 @@
+// @vitest-environment node
+import i18n from '@/i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, authApi, backendApi } from '@/lib/http'
@@ -62,12 +64,14 @@ describe('loadSetupStatus', () => {
 
     await expect(loadSetupStatus()).resolves.toBe(status)
     expect(authGetMock).toHaveBeenCalledWith('/api/webui/setup/status', {
-      errorMessage: '读取设置状态失败',
+      errorMessage: i18n.t('setupPage.errors.loadStatus'),
     })
   })
 
   it('后端失败时向上抛出 ApiError', async () => {
-    authGetMock.mockRejectedValue(new ApiError('读取设置状态失败', { status: 503 }))
+    authGetMock.mockRejectedValue(
+      new ApiError(i18n.t('setupPage.errors.loadStatus'), { status: 503 })
+    )
 
     await expect(loadSetupStatus()).rejects.toMatchObject({ status: 503 })
   })
@@ -95,7 +99,7 @@ describe('loadBotBasicConfig', () => {
       alias_names: ['mai'],
     })
     expect(getMock).toHaveBeenCalledWith('/api/webui/config/bot', {
-      errorMessage: '读取 Bot 配置失败',
+      errorMessage: i18n.t('setupPage.errors.loadBot'),
     })
   })
 
@@ -131,7 +135,7 @@ describe('loadBotBasicConfig', () => {
       qq_account: '10001',
     })
 
-    getMock.mockRejectedValue(new ApiError('读取 Bot 配置失败', { status: 500 }))
+    getMock.mockRejectedValue(new ApiError(i18n.t('setupPage.errors.loadBot'), { status: 500 }))
     await expect(loadBotBasicConfig()).rejects.toMatchObject({ status: 500 })
   })
 })
@@ -158,7 +162,7 @@ describe('loadPersonalityConfig', () => {
       multiple_probability: 0,
     })
     expect(getMock).toHaveBeenCalledWith('/api/webui/config/bot', {
-      errorMessage: '读取人格配置失败',
+      errorMessage: i18n.t('setupPage.errors.loadPersonality'),
     })
   })
 
@@ -175,7 +179,9 @@ describe('loadPersonalityConfig', () => {
   })
 
   it('读取人格配置失败时向上抛出', async () => {
-    getMock.mockRejectedValue(new ApiError('读取人格配置失败', { status: 503 }))
+    getMock.mockRejectedValue(
+      new ApiError(i18n.t('setupPage.errors.loadPersonality'), { status: 503 })
+    )
     await expect(loadPersonalityConfig()).rejects.toMatchObject({ status: 503 })
   })
 })
@@ -222,10 +228,12 @@ describe('loadModelSetupConfig', () => {
       planner_model_name: 'planner-model',
       planner_model_identifier: 'deepseek-v4',
       planner_visual: true,
+      planner_reasoning_effort: 'high',
       planner_thinking: true,
       replyer_model_name: 'replyer-model',
       replyer_model_identifier: 'glm-5',
       replyer_visual: false,
+      replyer_reasoning_effort: 'high',
       replyer_thinking: true,
     })
   })
@@ -268,10 +276,12 @@ describe('loadModelSetupConfig', () => {
       planner_model_name: '',
       planner_model_identifier: '',
       planner_visual: false,
+      planner_reasoning_effort: 'high',
       planner_thinking: false,
       replyer_model_name: '',
       replyer_model_identifier: '',
       replyer_visual: false,
+      replyer_reasoning_effort: 'high',
       replyer_thinking: false,
     })
   })
@@ -299,7 +309,7 @@ describe('loadModelSetupConfig', () => {
       replyer_thinking: false,
     })
 
-    getMock.mockRejectedValue(new ApiError('读取模型配置失败', { status: 500 }))
+    getMock.mockRejectedValue(new ApiError(i18n.t('setupPage.errors.loadModel'), { status: 500 }))
     await expect(loadModelSetupConfig()).rejects.toMatchObject({ status: 500 })
   })
 })
@@ -319,7 +329,7 @@ describe('saveBotBasicConfig / savePersonalityConfig', () => {
 
     expect(postMock).toHaveBeenCalledWith('/api/webui/config/bot/section/bot', {
       body: config,
-      errorMessage: '保存 Bot 配置失败',
+      errorMessage: i18n.t('setupPage.errors.saveBot'),
     })
   })
 
@@ -337,7 +347,7 @@ describe('saveBotBasicConfig / savePersonalityConfig', () => {
 
     expect(postMock).toHaveBeenCalledWith('/api/webui/config/bot/section/personality', {
       body: config,
-      errorMessage: '保存人格配置失败',
+      errorMessage: i18n.t('setupPage.errors.savePersonality'),
     })
   })
 })
@@ -373,7 +383,7 @@ describe('saveApiProviderSetupConfig', () => {
           },
         ],
       },
-      errorMessage: '保存 API 提供商配置失败',
+      errorMessage: i18n.t('setupPage.errors.saveProvider'),
     })
   })
 
@@ -412,7 +422,7 @@ describe('saveApiProviderSetupConfig', () => {
   })
 
   it('读取模型配置失败时直接抛出且不提交保存', async () => {
-    getMock.mockRejectedValue(new ApiError('读取模型配置失败', { status: 500 }))
+    getMock.mockRejectedValue(new ApiError(i18n.t('setupPage.errors.loadModel'), { status: 500 }))
 
     await expect(
       saveApiProviderSetupConfig({ provider_name: 'X', base_url: 'https://x', api_key: 'k' })
@@ -433,14 +443,35 @@ describe('saveModelSetupConfig', () => {
     replyer_thinking: false,
   }
 
-  it('空配置下新建 planner/replyer 模型并同步任务模型列表', async () => {
-    getMock.mockResolvedValue({ config: {} })
+  it('测试 Replyer 时只保存当前模型并保留 Planner 的配置与任务分配', async () => {
+    const planner = { name: 'glm-5', model_identifier: 'old-planner', api_provider: 'Existing' }
+    const tasks = { planner: { model_list: ['glm-5'] }, replyer: { model_list: ['old-replyer'] } }
+    getMock.mockResolvedValue({ config: { models: [planner], model_task_config: tasks } })
+    postMock.mockResolvedValue({ success: true })
+
+    const names = await saveModelSetupConfig(setupConfig, 'DeepSeek', 'replyer')
+    expect(names.replyer).toBe('glm-5-replyer')
+    expect(postMock.mock.calls[0][1]?.body).toMatchObject({
+      models: [planner, { name: 'glm-5-replyer', model_identifier: 'glm-5' }],
+      model_task_config: tasks,
+    })
+  })
+
+  it('DeepSeek 提供商下新建 planner/replyer 模型并同步任务模型列表', async () => {
+    const deepSeekProvider = {
+      name: 'DeepSeek',
+      base_url: 'https://api.deepseek.com',
+      api_key: 'sk-test',
+      client_type: 'openai',
+    }
+    getMock.mockResolvedValue({ config: { api_providers: [deepSeekProvider] } })
     postMock.mockResolvedValue({ success: true })
 
     await saveModelSetupConfig(setupConfig, ' DeepSeek ')
 
     expect(postMock).toHaveBeenCalledWith('/api/webui/config/model', {
       body: {
+        api_providers: [deepSeekProvider],
         models: [
           {
             price_in: 0,
@@ -451,6 +482,7 @@ describe('saveModelSetupConfig', () => {
             extra_params: { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
             visual: true,
             model_identifier: 'deepseek-v4',
+            model_type: 'llm',
             name: 'deepseek-v4',
             api_provider: 'DeepSeek',
           },
@@ -463,6 +495,7 @@ describe('saveModelSetupConfig', () => {
             extra_params: { thinking: { type: 'disabled' } },
             visual: false,
             model_identifier: 'glm-5',
+            model_type: 'llm',
             name: 'glm-5',
             api_provider: 'DeepSeek',
           },
@@ -473,13 +506,42 @@ describe('saveModelSetupConfig', () => {
           utils: { model_list: ['deepseek-v4'] },
         },
       },
-      errorMessage: '保存模型配置失败',
+      errorMessage: i18n.t('setupPage.errors.saveModel'),
+    })
+  })
+
+  it('未命中提供商模板时不写入厂商专属思考参数', async () => {
+    getMock.mockResolvedValue({ config: {} })
+    postMock.mockResolvedValue({ success: true })
+
+    await saveModelSetupConfig(setupConfig, 'CustomProvider')
+
+    const body = postMock.mock.calls[0][1]!.body as {
+      models: Array<Record<string, unknown>>
+    }
+    expect(body.models[0]).toMatchObject({
+      name: 'deepseek-v4',
+      model_type: 'llm',
+      extra_params: {},
+    })
+    expect(body.models[1]).toMatchObject({
+      name: 'glm-5',
+      model_type: 'llm',
+      extra_params: {},
     })
   })
 
   it('已有同名模型时保留价格等既有字段并清理旧的 enable_thinking', async () => {
     getMock.mockResolvedValue({
       config: {
+        api_providers: [
+          {
+            name: 'DeepSeek',
+            base_url: 'https://api.deepseek.com',
+            api_key: 'sk-test',
+            client_type: 'openai',
+          },
+        ],
         models: [
           {
             model_identifier: 'deepseek-v4-old',
@@ -507,6 +569,7 @@ describe('saveModelSetupConfig', () => {
     // 既有模型被原位更新：保留价格、清理 enable_thinking、保留其他 extra_params
     expect(body.models[0]).toMatchObject({
       model_identifier: 'deepseek-v4',
+      model_type: 'llm',
       name: 'deepseek-v4',
       api_provider: 'DeepSeek',
       price_in: 2,
@@ -519,7 +582,11 @@ describe('saveModelSetupConfig', () => {
     })
     expect(body.models[0].extra_params).not.toHaveProperty('enable_thinking')
     // replyer 模型作为新模型追加
-    expect(body.models[1]).toMatchObject({ name: 'glm-5', api_provider: 'DeepSeek' })
+    expect(body.models[1]).toMatchObject({
+      name: 'glm-5',
+      model_type: 'llm',
+      api_provider: 'DeepSeek',
+    })
     // 任务配置：planner 保留既有字段并更新模型列表，vlm 等其他任务保持原样
     expect(body.model_task_config).toEqual({
       planner: { model_list: ['deepseek-v4'], temperature: 0.3 },
@@ -530,7 +597,7 @@ describe('saveModelSetupConfig', () => {
   })
 
   it('读取模型配置失败时不提交保存', async () => {
-    getMock.mockRejectedValue(new ApiError('读取模型配置失败', { status: 500 }))
+    getMock.mockRejectedValue(new ApiError(i18n.t('setupPage.errors.loadModel'), { status: 500 }))
 
     await expect(saveModelSetupConfig(setupConfig, 'DeepSeek')).rejects.toBeInstanceOf(ApiError)
     expect(postMock).not.toHaveBeenCalled()
@@ -539,17 +606,19 @@ describe('saveModelSetupConfig', () => {
 
 describe('completeSetup', () => {
   it('调用标记设置完成接口', async () => {
-    postMock.mockResolvedValue({ success: true })
+    authPostMock.mockResolvedValue({ success: true })
 
     await completeSetup()
 
-    expect(postMock).toHaveBeenCalledWith('/api/webui/setup/complete', {
-      errorMessage: '标记设置完成失败',
+    expect(authPostMock).toHaveBeenCalledWith('/api/webui/setup/complete', {
+      errorMessage: i18n.t('setupPage.errors.complete'),
     })
   })
 
   it('标记完成失败时向上抛出', async () => {
-    postMock.mockRejectedValue(new ApiError('标记设置完成失败', { status: 500 }))
+    authPostMock.mockRejectedValue(
+      new ApiError(i18n.t('setupPage.errors.complete'), { status: 500 })
+    )
     await expect(completeSetup()).rejects.toMatchObject({ status: 500 })
   })
 })
@@ -562,12 +631,14 @@ describe('updateAccessToken', () => {
     await expect(updateAccessToken('new-token-123')).resolves.toBe(result)
     expect(authPostMock).toHaveBeenCalledWith('/api/webui/auth/update', {
       body: { new_token: 'new-token-123' },
-      errorMessage: '更新 Token 失败',
+      errorMessage: i18n.t('setupPage.errors.updateToken'),
     })
   })
 
   it('Token 不合法时向上抛出 ApiError', async () => {
-    authPostMock.mockRejectedValue(new ApiError('更新 Token 失败', { status: 400 }))
+    authPostMock.mockRejectedValue(
+      new ApiError(i18n.t('setupPage.errors.updateToken'), { status: 400 })
+    )
 
     await expect(updateAccessToken('bad')).rejects.toMatchObject({ status: 400 })
   })

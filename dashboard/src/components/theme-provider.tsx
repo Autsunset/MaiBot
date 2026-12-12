@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useHostRuntime } from '@/host/state'
 
-import { ThemeProviderContext } from '@/lib/theme-context'
-import { getBotConfig, updateBotConfigSection } from '@/lib/config-api'
+import { DashboardStylePreviewContext, ThemeProviderContext } from '@/lib/theme-context'
+import { getCommonSettings, saveWebUIStyle } from '@/host/api'
 import { buildFutureRetroTexture } from '@/lib/theme/future-retro'
 import { DEFAULT_DASHBOARD_STYLE, DEFAULT_FUTURE_RETRO_STYLE_CONFIG } from '@/lib/theme/tokens'
 import type { DashboardStyle, UserThemeConfig } from '@/lib/theme/tokens'
@@ -29,7 +30,7 @@ type ThemeProviderProps = {
 
 type WebUIStyleConfigValue = 0 | 1 | 2
 
-// bot_config 的 webui.webui_style 用整数保存界面风格：0 原版、1 未来复古、2 千禧。
+// 宿主公共配置的 webui.webui_style 用整数保存界面风格：0 原版、1 未来复古、2 千禧。
 const DASHBOARD_STYLE_CONFIG_VALUES: Record<DashboardStyle, WebUIStyleConfigValue> = {
   modern: 0,
   'future-retro': 1,
@@ -50,15 +51,23 @@ function shouldSyncRemoteWebUIStyle(): boolean {
   return !window.location.pathname.startsWith('/auth')
 }
 
-export function ThemeProvider({
-  children,
-  defaultTheme = 'system',
-}: ThemeProviderProps) {
+export function ThemeProvider({ children, defaultTheme = 'system' }: ThemeProviderProps) {
+  const { host, authenticated } = useHostRuntime()
+  const settingsAvailable = host && authenticated
+  const styleSaveChainRef = useRef<Promise<unknown>>(Promise.resolve())
   const [themeMode, setThemeMode] = useState<Theme>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEYS.MODE) as Theme | null
     return saved || defaultTheme
   })
   const [themeConfig, setThemeConfig] = useState<UserThemeConfig>(() => loadThemeConfig())
+  const [dashboardStylePreview, setDashboardStylePreview] = useState<DashboardStyle | null>(null)
+  const displayedThemeConfig = useMemo(
+    () =>
+      dashboardStylePreview === null
+        ? themeConfig
+        : { ...themeConfig, dashboardStyle: dashboardStylePreview },
+    [themeConfig, dashboardStylePreview]
+  )
   const [systemThemeTick, setSystemThemeTick] = useState(0)
   const pendingWebUIStyleRef = useRef<WebUIStyleConfigValue | null>(null)
 
@@ -79,19 +88,22 @@ export function ThemeProvider({
     return () => mediaQuery.removeEventListener('change', handleChange)
   }, [themeMode])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement
     root.classList.remove('light', 'dark')
     root.classList.add(resolvedTheme)
 
     const isDark = resolvedTheme === 'dark'
-    const dashboardStyle = themeConfig.dashboardStyle ?? DEFAULT_DASHBOARD_STYLE
+    const dashboardStyle = displayedThemeConfig.dashboardStyle ?? DEFAULT_DASHBOARD_STYLE
     const futureRetroConfig = {
       ...DEFAULT_FUTURE_RETRO_STYLE_CONFIG,
-      ...themeConfig.styleConfig?.futureRetro,
+      ...displayedThemeConfig.styleConfig?.futureRetro,
     }
 
     root.dataset.dashboardStyle = dashboardStyle
+    root.dataset.colorfulIcons = String(
+      displayedThemeConfig.styleConfig?.millennium?.colorfulIcons === true
+    )
     applyMillenniumFonts(loadMillenniumFont(), loadMillenniumCjkFont())
     root.dataset.retroTextureStyle = futureRetroConfig.textureStyle
     root.style.setProperty('--retro-paper-warmth', `${futureRetroConfig.paperWarmth}%`)
@@ -113,8 +125,8 @@ export function ThemeProvider({
     }[futureRetroConfig.textureStyle]
     root.style.setProperty('--retro-paper-texture-size', textureSize)
 
-    applyThemePipeline(themeConfig, isDark)
-  }, [resolvedTheme, themeConfig])
+    applyThemePipeline(displayedThemeConfig, isDark)
+  }, [resolvedTheme, displayedThemeConfig])
 
   const applyRemoteWebUIStyle = useCallback((styleValue: unknown) => {
     const nextDashboardStyle = configValueToDashboardStyle(styleValue)
@@ -130,50 +142,73 @@ export function ThemeProvider({
   }, [])
 
   const loadRemoteWebUIStyle = useCallback(async () => {
-    if (!shouldSyncRemoteWebUIStyle() || pendingWebUIStyleRef.current !== null) {
+    if (
+      !settingsAvailable ||
+      !shouldSyncRemoteWebUIStyle() ||
+      pendingWebUIStyleRef.current !== null
+    ) {
       return
     }
 
     try {
-      const result = await getBotConfig()
-      const webuiConfig = result.webui as Record<string, unknown> | undefined
-      if (!webuiConfig || !('webui_style' in webuiConfig)) {
-        return
-      }
-
-      applyRemoteWebUIStyle(webuiConfig.webui_style)
+      const result = await getCommonSettings()
+      if (pendingWebUIStyleRef.current === null) applyRemoteWebUIStyle(result.webui.webui_style)
     } catch (error) {
       console.debug('同步 WebUI 风格配置失败:', error)
     }
-  }, [applyRemoteWebUIStyle])
+  }, [applyRemoteWebUIStyle, settingsAvailable])
 
-  const persistRemoteWebUIStyle = useCallback(async (style: DashboardStyle) => {
-    if (!shouldSyncRemoteWebUIStyle()) {
-      return
-    }
+  const persistRemoteWebUIStyle = useCallback(
+    async (style: DashboardStyle) => {
+      if (!settingsAvailable || !shouldSyncRemoteWebUIStyle()) {
+        return
+      }
 
-    const webuiStyle = dashboardStyleToConfigValue(style)
-    pendingWebUIStyleRef.current = webuiStyle
+      const webuiStyle = dashboardStyleToConfigValue(style)
+      pendingWebUIStyleRef.current = webuiStyle
 
-    try {
-      await updateBotConfigSection('webui', { webui_style: webuiStyle })
-    } catch (error) {
-      console.warn('保存 WebUI 风格配置失败:', error)
-    } finally {
-      pendingWebUIStyleRef.current = null
-    }
-  }, [])
+      try {
+        const request = styleSaveChainRef.current
+          .catch(() => undefined)
+          .then(() => saveWebUIStyle(webuiStyle))
+        styleSaveChainRef.current = request
+        await request
+      } catch (error) {
+        console.warn('保存 WebUI 风格配置失败:', error)
+      } finally {
+        if (pendingWebUIStyleRef.current === webuiStyle) pendingWebUIStyleRef.current = null
+      }
+    },
+    [settingsAvailable]
+  )
+
+  const remoteStyleRequestRef = useRef<Promise<void> | null>(null)
+  const requestRemoteWebUIStyle = useCallback(() => {
+    if (remoteStyleRequestRef.current) return remoteStyleRequestRef.current
+    const request = loadRemoteWebUIStyle().finally(() => {
+      if (remoteStyleRequestRef.current === request) remoteStyleRequestRef.current = null
+    })
+    remoteStyleRequestRef.current = request
+    return request
+  }, [loadRemoteWebUIStyle])
 
   useEffect(() => {
-    void loadRemoteWebUIStyle()
+    void requestRemoteWebUIStyle()
 
+    let queued = false
+    const schedule = () => {
+      if (queued) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        void requestRemoteWebUIStyle()
+      })
+    }
     const handleFocus = () => {
-      void loadRemoteWebUIStyle()
+      schedule()
     }
     const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        void loadRemoteWebUIStyle()
-      }
+      if (!document.hidden) schedule()
     }
 
     window.addEventListener('focus', handleFocus)
@@ -183,7 +218,7 @@ export function ThemeProvider({
       window.removeEventListener('focus', handleFocus)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [loadRemoteWebUIStyle])
+  }, [requestRemoteWebUIStyle])
 
   const setTheme = useCallback((mode: Theme) => {
     localStorage.setItem(THEME_STORAGE_KEYS.MODE, mode)
@@ -215,12 +250,18 @@ export function ThemeProvider({
       theme: themeMode,
       resolvedTheme,
       setTheme,
-      themeConfig,
+      themeConfig: displayedThemeConfig,
       updateThemeConfig,
       resetTheme,
     }),
-    [themeMode, resolvedTheme, setTheme, themeConfig, updateThemeConfig, resetTheme]
+    [themeMode, resolvedTheme, setTheme, displayedThemeConfig, updateThemeConfig, resetTheme]
   )
 
-  return <ThemeProviderContext value={value}>{children}</ThemeProviderContext>
+  return (
+    <ThemeProviderContext value={value}>
+      <DashboardStylePreviewContext value={setDashboardStylePreview}>
+        {children}
+      </DashboardStylePreviewContext>
+    </ThemeProviderContext>
+  )
 }

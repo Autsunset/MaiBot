@@ -18,6 +18,7 @@ export const STORAGE_KEYS = {
   // 调试设置
   ALWAYS_SHOW_UPDATE_NOTICE: 'maibot-always-show-update-notice',
   ALWAYS_SHOW_UPDATE_BUTTON: 'maibot-always-show-update-button',
+  EDIT_DEFAULT_PROMPT: 'maibot-edit-default-prompt',
 
   // 性能与存储设置
   LOG_CACHE_SIZE: 'maibot-log-cache-size',
@@ -67,6 +68,7 @@ export const DEFAULT_SETTINGS = {
   // 调试
   alwaysShowUpdateNotice: false,
   alwaysShowUpdateButton: false,
+  editDefaultPrompt: false,
 
   // 性能与存储
   logCacheSize: 1000,
@@ -142,6 +144,7 @@ export function getAllSettings(): Settings {
     enableAvatarFetch: getSetting('enableAvatarFetch'),
     alwaysShowUpdateNotice: getSetting('alwaysShowUpdateNotice'),
     alwaysShowUpdateButton: getSetting('alwaysShowUpdateButton'),
+    editDefaultPrompt: getSetting('editDefaultPrompt'),
     logCacheSize: getSetting('logCacheSize'),
     logAutoScroll: getSetting('logAutoScroll'),
     logLevelFilter: getSetting('logLevelFilter'),
@@ -382,6 +385,7 @@ function getStorageKey(settingKey: keyof Settings): string {
     enableAvatarFetch: STORAGE_KEYS.ENABLE_AVATAR_FETCH,
     alwaysShowUpdateNotice: STORAGE_KEYS.ALWAYS_SHOW_UPDATE_NOTICE,
     alwaysShowUpdateButton: STORAGE_KEYS.ALWAYS_SHOW_UPDATE_BUTTON,
+    editDefaultPrompt: STORAGE_KEYS.EDIT_DEFAULT_PROMPT,
     logCacheSize: STORAGE_KEYS.LOG_CACHE_SIZE,
     logAutoScroll: STORAGE_KEYS.LOG_AUTO_SCROLL,
     logLevelFilter: STORAGE_KEYS.LOG_LEVEL_FILTER,

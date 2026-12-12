@@ -180,6 +180,7 @@ async def test_real_scheduler_rebuilds_each_attempt_and_rechecks_after_splitting
         "LLMExecutionResult": lambda **kwargs: SimpleNamespace(**kwargs),
         "ModelAttemptFailed": AttemptFailed,
         "ReqAbortException": Abort,
+        "OperationAbortedError": Abort,
         "RespNotOkException": HttpError,
         "has_request_snapshot": lambda error: True,
         "update_failed_request_attempt": lambda *args, **kwargs: None,
@@ -192,12 +193,17 @@ async def test_real_scheduler_rebuilds_each_attempt_and_rechecks_after_splitting
     exec(compiled, scope)
     candidates = iter([
         (
-            SimpleNamespace(name="narrow", model_identifier="intern-s2"),
+            SimpleNamespace(
+                name="narrow", model_identifier="intern-s2", max_images=0, image_max_side=8000, image_min_side=1,
+            ),
             SimpleNamespace(name="discovery", base_url="https://discovery-api.intern-ai.org.cn/v1"),
             object(),
         ),
         (
-            SimpleNamespace(name="broad", model_identifier="group/glm-5.3-flash-all"),
+            SimpleNamespace(
+                name="broad", model_identifier="group/glm-5.3-flash-all",
+                max_images=0, image_max_side=8000, image_min_side=1,
+            ),
             SimpleNamespace(name="other", base_url="https://provider.example/v1"),
             object(),
         ),

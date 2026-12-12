@@ -1,13 +1,5 @@
-import { useState, type ReactNode } from 'react'
-import {
-  AlertCircle,
-  ArrowUp,
-  Loader2,
-  MoreHorizontal,
-  Package,
-  Plus,
-  Trash2,
-} from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { AlertCircle, ArrowUp, Loader2, MoreHorizontal, Package, Plus, Trash2 } from 'lucide-react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -47,6 +39,50 @@ interface AdapterManagementViewProps {
   onInstalled: () => void
 }
 
+function badgeExpiresAt(badge: NonNullable<InstalledPlugin['status_badges']>[number]) {
+  return badge.expires_at == null ? null : badge.expires_at * 1000
+}
+
+function isBadgeActive(badge: NonNullable<InstalledPlugin['status_badges']>[number], now: number) {
+  const expiresAt = badgeExpiresAt(badge)
+  return expiresAt == null || expiresAt > now
+}
+
+function RuntimeBadges({ badges }: { badges: NonNullable<InstalledPlugin['status_badges']> }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const current = Date.now()
+    const deadlines = badges.flatMap((badge) => {
+      const expiresAt = badgeExpiresAt(badge)
+      return expiresAt != null && expiresAt > current ? [expiresAt] : []
+    })
+    const timers: number[] = []
+    if (badges.some((badge) => isBadgeActive(badge, now) !== isBadgeActive(badge, current))) {
+      timers.push(window.setTimeout(() => setNow(current), 0))
+    }
+    if (deadlines.length) {
+      // 即使运行时推送暂时断开，带期限的标记也在浏览器本地按时消失。
+      timers.push(
+        window.setTimeout(() => setNow(Date.now()), Math.min(...deadlines) - current + 10)
+      )
+    }
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer)
+    }
+  }, [badges, now])
+  return (
+    <>
+      {badges
+        .filter((badge) => isBadgeActive(badge, now))
+        .map((badge) => (
+          <Badge key={badge.id} variant="outline" className="text-xs font-normal">
+            {badge.label}
+          </Badge>
+        ))}
+    </>
+  )
+}
+
 /** 适配器列表只组织展示，启停与生命周期操作仍由原有领域 hook 统一处理。 */
 export function AdapterManagementView({
   groups,
@@ -75,7 +111,9 @@ export function AdapterManagementView({
 
   return (
     <div className="space-y-5">
-      {addingConnection && <AddConnectionDialog onClose={() => setAddingConnection(false)} onInstalled={onInstalled} />}
+      {addingConnection && (
+        <AddConnectionDialog onClose={() => setAddingConnection(false)} onInstalled={onInstalled} />
+      )}
       {defaults}
       {loading ? (
         <div
@@ -90,7 +128,9 @@ export function AdapterManagementView({
           <DataPanel className="flex flex-col items-center gap-3 py-10 text-center">
             <Package className="text-muted-foreground h-10 w-10" />
             <p>暂无已安装的适配器</p>
-            <p className="text-muted-foreground text-sm">点击“添加连接”，从插件市场选择适配器下载安装。</p>
+            <p className="text-muted-foreground text-sm">
+              点击“添加连接”，从插件市场选择适配器下载安装。
+            </p>
           </DataPanel>
         </SectionPanel>
       ) : (
@@ -109,7 +149,13 @@ export function AdapterManagementView({
                 </span>
               </span>
             }
-            leading={<span className={`h-2.5 w-2.5 ${group.dotClassName}`} aria-hidden="true" />}
+            leading={
+              <span
+                data-status-dot="true"
+                className={`h-2.5 w-2.5 ${group.dotClassName}`}
+                aria-hidden="true"
+              />
+            }
           >
             <DataPanel padding="none">
               {group.plugins.map((plugin) => {
@@ -159,11 +205,18 @@ export function AdapterManagementView({
                           {status.icon === 'loading' ? (
                             <Loader2 className="h-3 w-3 animate-spin" />
                           ) : (
-                            <span className={`h-2 w-2 ${status.dotClassName}`} aria-hidden="true" />
+                            <span
+                              data-status-dot="true"
+                              className={`h-2 w-2 ${status.dotClassName}`}
+                              aria-hidden="true"
+                            />
                           )}
                           {status.label}
                         </span>
-                        {update.hasUpdate && !incompatible && (
+                        {plugin.load_status === 'success' && plugin.status_badges && (
+                          <RuntimeBadges badges={plugin.status_badges} />
+                        )}
+                        {!plugin.builtin && update.hasUpdate && !incompatible && (
                           <Badge variant="outline" className="text-xs">
                             可更新
                           </Badge>
@@ -183,38 +236,40 @@ export function AdapterManagementView({
                           aria-label={`${plugin.enabled === false ? '启动' : '关闭'} ${plugin.manifest.name}`}
                           onCheckedChange={() => onToggle(plugin)}
                         />
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`${plugin.manifest.name} 更多操作`}
-                              disabled={acting}
-                            >
-                              <MoreHorizontal className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem
-                              disabled={!update.canUpdate}
-                              title={update.title}
-                              onSelect={() => onUpdate(plugin)}
-                            >
-                              <ArrowUp className="mr-2 h-4 w-4" />
-                              {update.hasUpdate
-                                ? `更新至 v${update.latestVersion}`
-                                : update.title || '更新 / 升级'}
-                            </DropdownMenuItem>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              className="text-destructive"
-                              onSelect={() => onDelete(plugin)}
-                            >
-                              <Trash2 className="mr-2 h-4 w-4" />
-                              卸载适配器
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        {!plugin.builtin && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`${plugin.manifest.name} 更多操作`}
+                                disabled={acting}
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem
+                                disabled={!update.canUpdate}
+                                title={update.title}
+                                onSelect={() => onUpdate(plugin)}
+                              >
+                                <ArrowUp className="mr-2 h-4 w-4" />
+                                {update.hasUpdate
+                                  ? `更新至 v${update.latestVersion}`
+                                  : update.title || '更新 / 升级'}
+                              </DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem
+                                className="text-destructive"
+                                onSelect={() => onDelete(plugin)}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                卸载适配器
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
                       </>
                     }
                   >
@@ -225,7 +280,7 @@ export function AdapterManagementView({
                         <AlertDescription>
                           <p className="break-words">{failure.description}</p>
                           <div className="mt-2 flex flex-wrap gap-2">
-                            {needsUpdate && (
+                            {!plugin.builtin && needsUpdate && (
                               <Button
                                 size="xs"
                                 disabled={acting || !update.canUpdate}

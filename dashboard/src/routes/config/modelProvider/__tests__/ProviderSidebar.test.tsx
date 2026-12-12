@@ -52,13 +52,11 @@ describe('ProviderSidebar', () => {
     const allButton = screen.getByRole('button', { name: '全部' })
     expect(allButton).toHaveAttribute('aria-pressed', 'true')
     expect(allButton).toHaveTextContent('0')
-    expect(allButton).toHaveClass('bg-primary')
+    expect(allButton).toHaveAttribute('data-selected', 'true')
 
     await user.click(screen.getByRole('button', { name: '添加厂商' }))
-    expect(onAdd).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('menuitem', { name: '添加 LLM 模型提供商' }))
-    await user.click(allButton)
     expect(onAdd).toHaveBeenCalledOnce()
+    await user.click(allButton)
     expect(onSelectProvider).toHaveBeenCalledWith('')
   })
 
@@ -73,11 +71,13 @@ describe('ProviderSidebar', () => {
     render(
       <ProviderSidebar
         providers={[alpha, beta, gamma, idle]}
-        modelCounts={new Map([
-          ['alpha', 2],
-          ['beta', 5],
-          ['gamma', 2],
-        ])}
+        modelCounts={
+          new Map([
+            ['alpha', 2],
+            ['beta', 5],
+            ['gamma', 2],
+          ])
+        }
         selectedProvider="beta"
         testingProviders={new Set()}
         testResults={new Map()}
@@ -86,12 +86,17 @@ describe('ProviderSidebar', () => {
       />
     )
 
-    const names = screen.getAllByRole('button', { name: /筛选厂商/ }).map((button) => button.textContent)
-    expect(names.map((text) => text?.split('https://')[0])).toEqual(['beta', 'alpha', 'gamma', 'idle'])
+    const rows = screen.getAllByRole('button', { name: /筛选厂商/ })
+    expect(rows.map((row) => row.querySelector('[data-library-row-name]')?.textContent)).toEqual([
+      'beta',
+      'alpha',
+      'gamma',
+      'idle',
+    ])
 
     const allButton = screen.getByRole('button', { name: '全部' })
     expect(allButton).toHaveAttribute('aria-pressed', 'false')
-    expect(allButton).not.toHaveClass('bg-primary')
+    expect(allButton).not.toHaveAttribute('data-selected')
     // Map 中 2+5+2，idle 不在计数里
     expect(allButton).toHaveTextContent('9')
 
@@ -102,9 +107,13 @@ describe('ProviderSidebar', () => {
       expect.stringContaining('beta · https://beta.example/v1')
     )
     expect(betaButton).toHaveTextContent('https://beta.example/v1')
-    expect(betaButton.closest('div')).toHaveClass('bg-primary')
-    expect(betaButton.closest('div')).toHaveTextContent('5')
-    expect(screen.getByRole('button', { name: '筛选厂商 idle' }).closest('div')).toHaveTextContent('0')
+    expect(betaButton).toHaveAttribute('data-selected', 'true')
+    expect(betaButton.querySelector('[data-library-row-count]')).toHaveTextContent('5')
+    expect(
+      screen
+        .getByRole('button', { name: '筛选厂商 idle' })
+        .querySelector('[data-library-row-count]')
+    ).toHaveTextContent('0')
 
     await user.click(screen.getByRole('button', { name: '筛选厂商 alpha' }))
     expect(onSelectProvider).toHaveBeenCalledWith('alpha')
@@ -140,17 +149,21 @@ describe('ProviderSidebar', () => {
     render(
       <ProviderSidebar
         providers={[testing, ok, failed]}
-        modelCounts={new Map([
-          ['testing', 1],
-          ['ok', 1],
-          ['failed', 1],
-        ])}
+        modelCounts={
+          new Map([
+            ['testing', 1],
+            ['ok', 1],
+            ['failed', 1],
+          ])
+        }
         selectedProvider=""
         testingProviders={new Set(['testing'])}
-        testResults={new Map([
-          ['ok', makeResult({ latency_ms: 40 })],
-          ['failed', makeResult({ network_ok: false, error: 'DNS 失败' })],
-        ])}
+        testResults={
+          new Map([
+            ['ok', makeResult({ latency_ms: 40 })],
+            ['failed', makeResult({ network_ok: false, error: 'DNS 失败' })],
+          ])
+        }
         onSelectProvider={vi.fn()}
         onAdd={vi.fn()}
       />

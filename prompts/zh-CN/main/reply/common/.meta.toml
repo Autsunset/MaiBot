@@ -1,0 +1,14 @@
+[response_splitter]
+display_name = "回复边界选择"
+advanced = true
+description = "只选择原文候选边界，由代码切片，避免断句模型改写正文。"
+
+[maisaka_expression_selector]
+display_name = "表达方式挑选"
+advanced = true
+description = "根据聊天上下文，从候选表达方式中挑选适合本次回复的若干条。"
+
+[reply_supplement]
+display_name = "回复补充编排"
+advanced = true
+description = "在正文并行生成时，编排引用、附件与发送顺序等回复补充内容。"

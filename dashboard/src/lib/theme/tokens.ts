@@ -169,6 +169,7 @@ export type FutureRetroStyleConfig = {
 }
 
 export type DashboardStyleConfig = {
+  millennium?: { colorfulIcons: boolean }
   futureRetro: FutureRetroStyleConfig
 }
 
@@ -182,6 +183,7 @@ export const DEFAULT_FUTURE_RETRO_STYLE_CONFIG: FutureRetroStyleConfig = {
 }
 
 export const DEFAULT_DASHBOARD_STYLE_CONFIG: DashboardStyleConfig = {
+  millennium: { colorfulIcons: false },
   futureRetro: DEFAULT_FUTURE_RETRO_STYLE_CONFIG,
 }
 
@@ -207,7 +209,7 @@ export const defaultLightTokens: ThemeTokens = {
     secondary: '188.5 35% 96%',
     'secondary-foreground': '222.2 47.4% 11.2%',
     muted: '188.5 12% 96%',
-    'muted-foreground': '188.5 20% 46.9%',
+    'muted-foreground': '188.5 20% 40%',
     accent: '112.7 40.2% 47.8%',
     'accent-foreground': '210 40% 98%',
     destructive: '0 84.2% 60.2%',
@@ -218,8 +220,8 @@ export const defaultLightTokens: ThemeTokens = {
     'card-foreground': '222.2 84% 4.9%',
     popover: '188.5 16% 99.3%',
     'popover-foreground': '222.2 84% 4.9%',
-    border: '188.5 20% 91.4%',
-    input: '188.5 20% 91.4%',
+    border: '188.5 20% 89.5%',
+    input: '188.5 16% 83%',
     ring: '28.9 94.8% 45.1%',
     'chart-1': '28.9 94.8% 45.1%',
     'chart-2': '160 60% 45%',
@@ -540,8 +542,7 @@ export const futureRetroDarkTokens: Partial<ThemeTokens> = {
 // ============================================================================
 
 const millenniumBaseTypography = {
-  'font-family-base':
-    'var(--mil-font-pixel), system-ui, sans-serif',
+  'font-family-base': 'var(--mil-font-pixel), system-ui, sans-serif',
   'font-family-code': '"JetBrains Mono", "Cascadia Mono", Consolas, monospace',
   'font-weight-normal': 500,
   'font-weight-medium': 700,

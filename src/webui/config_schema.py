@@ -1,10 +1,12 @@
-import inspect
 from functools import lru_cache
 from typing import Any, Dict, List, get_args, get_origin
 
 from pydantic_core import PydanticUndefined
 
+import inspect
+
 from src.config.config_base import ConfigBase
+from src.config.shared_settings import RETENTION_DEFAULTS, shared_settings_path
 
 AMEMORIX_BASIC_FIELD_PATHS: set[str] = {
     "a_memorix.filter.chats",
@@ -81,6 +83,9 @@ AMEMORIX_ADVANCED_FIELD_PATHS: set[str] = {
     "a_memorix.integration.feedback_correction_window_hours",
     "a_memorix.integration.fuzzy_modify_candidate_limit",
     "a_memorix.integration.fuzzy_modify_enabled",
+    "a_memorix.integration.heuristic_memory_cross_chat_enabled",
+    "a_memorix.integration.heuristic_memory_group_to_private_enabled",
+    "a_memorix.integration.heuristic_memory_private_to_group_enabled",
     "a_memorix.integration.heuristic_memory_recall_cache_ttl_seconds",
     "a_memorix.integration.heuristic_memory_recall_limit",
     "a_memorix.integration.heuristic_memory_recall_max_chars",
@@ -161,9 +166,6 @@ AMEMORIX_EXCLUDED_FIELD_PATHS: set[str] = {
     "a_memorix.integration.fuzzy_modify_auto_execute_enabled",
     "a_memorix.integration.fuzzy_modify_confirm_threshold",
     "a_memorix.integration.fuzzy_modify_max_targets",
-    "a_memorix.integration.heuristic_memory_cross_chat_enabled",
-    "a_memorix.integration.heuristic_memory_group_to_private_enabled",
-    "a_memorix.integration.heuristic_memory_private_to_group_enabled",
     "a_memorix.person_profile.evidence_classification_max_tokens",
     "a_memorix.person_profile.max_retry",
     "a_memorix.person_profile.refresh_debounce_seconds",
@@ -264,6 +266,13 @@ class ConfigSchemaGenerator:
         resolved_path_prefix = path_prefix or cls._default_path_prefix(config_class)
 
         for field_name, field_info in config_class.model_fields.items():
+            if field_name in {"expression_groups", "jargon_groups", "shared_memory_groups", "global_memory_sharing_enabled"}:
+                # 旧字段仅供一次性数据库导入，编辑入口统一在相通组管理页。
+                continue
+            shared_fields = {"Config": {"webui"}, "VisualConfig": {"image_cache_cleanup"},
+                "WebUIConfig": {"webui_style", "enforce_public_outbound_url"}, "EmojiConfig": {"cache_cleanup"}, "LogConfig": set(RETENTION_DEFAULTS["logs"])}
+            if shared_settings_path() is not None and field_name in shared_fields.get(config_class.__name__, set()):
+                continue
             if field_name in {"field_docs", "_validate_any", "suppress_any_warning"}:
                 continue
             if field_info.deprecated:
@@ -317,6 +326,8 @@ class ConfigSchemaGenerator:
             schema["uiParent"] = ui_parent
         if ui_label:
             schema["uiLabel"] = ui_label
+        if config_class.__ui_section_label__:
+            schema["uiSectionLabel"] = config_class.__ui_section_label__
         if ui_use_subtabs:
             schema["uiUseSubTabs"] = ui_use_subtabs
         if ui_sub_label:

@@ -1,3 +1,5 @@
+import { USER_DATA_MIGRATION_ENABLED } from '@/lib/release-features'
+import { migrationUserId } from '@/lib/person-migration-navigation'
 import {
   createRootRoute,
   createRoute,
@@ -7,10 +9,14 @@ import {
   redirect,
 } from '@tanstack/react-router'
 import { NotFoundPage } from './routes/404'
-import { Layout } from './components/layout'
+import { AppShell } from './components/app-shell'
+import { BasicFeaturesTour } from './components/tour/BasicFeaturesTour'
 import { RoutePendingFallback } from './components/route-pending-fallback'
 import { checkAuth } from './hooks/use-auth'
+import { isDesktopPetEnabled } from './hooks/use-feature-flags'
+import { getHostRuntime } from './host/state'
 import { RouteErrorBoundary } from './components/error-boundary'
+import { getBotConfig } from './lib/config-api'
 import { rememberMarketInstall } from './lib/plugin-market-navigation'
 import { rememberPersonalityImport } from './lib/personality-import'
 
@@ -24,11 +30,20 @@ const rootRoute = createRootRoute({
       return
     }
 
-    return checkAuth().then((authenticated) => {
-      if (!authenticated) {
+    return checkAuth().then(
+      (authenticated) => {
+        if (!authenticated) {
+          throw redirect({ to: '/auth' })
+        }
+        if (getHostRuntime().host && !getHostRuntime().selected_bot_running) {
+          throw redirect({ to: '/bots' })
+        }
+      },
+      () => {
+        // 认证服务未就绪时，由认证页显示等待连接并重试。
         throw redirect({ to: '/auth' })
       }
-    })
+    )
   },
 })
 
@@ -46,14 +61,15 @@ const setupRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/setup/index.tsx'), 'SetupPage'),
 })
 
-// 受保护的路由 Root（带 Layout）
+// 受保护的路由 Root（统一使用麦麦观察布局）
 const protectedRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'protected',
   component: () => (
-    <Layout>
+    <AppShell>
       <Outlet />
-    </Layout>
+      <BasicFeaturesTour />
+    </AppShell>
   ),
   errorComponent: ({ error }) => <RouteErrorBoundary error={error} />,
 })
@@ -76,7 +92,16 @@ const pluginWebUIManagerRoute = createRoute({
 const indexRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/',
-  component: lazyRouteComponent(() => import('./routes/index'), 'IndexPage'),
+  component: lazyRouteComponent(() => import('./routes/home-entry'), 'HomeEntry'),
+})
+
+const helpHistoryRoute = createRoute({
+  getParentRoute: () => protectedRoute,
+  path: '/help-history',
+  validateSearch: (search: Record<string, unknown>): { session?: string } => ({
+    session: typeof search.session === 'string' ? search.session : undefined,
+  }),
+  component: lazyRouteComponent(() => import('./routes/help-history'), 'HelpHistoryPage'),
 })
 
 // 详细统计路由
@@ -85,7 +110,6 @@ const statisticsRoute = createRoute({
   path: '/statistics',
   component: lazyRouteComponent(() => import('./routes/logs'), 'StatisticsLogViewerPage'),
 })
-
 
 // 配置路由 - 麦麦主程序配置
 const botConfigRoute = createRoute({
@@ -104,6 +128,18 @@ const botConfigRoute = createRoute({
     throw redirect({ href: `/settings${search}${hash}`, replace: true })
   },
   component: lazyRouteComponent(() => import('./routes/config/bot'), 'BotConfigPage'),
+})
+
+const desktopPetRoute = createRoute({
+  getParentRoute: () => protectedRoute,
+  path: '/desktop-pet',
+  beforeLoad: async () => {
+    const { host, selected_bot_running } = getHostRuntime()
+    if (host && !selected_bot_running) throw redirect({ to: '/bots', replace: true })
+    if (!isDesktopPetEnabled(await getBotConfig()))
+      throw redirect({ to: '/config/bot', replace: true })
+  },
+  component: lazyRouteComponent(() => import('./routes/desktop-pet'), 'DesktopPetPage'),
 })
 
 // 配置路由 - 麦麦模型配置
@@ -133,7 +169,9 @@ const emojiManagementRoute = createRoute({
 const learningRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/resource/learning',
-  validateSearch: (search: Record<string, unknown>): { tab: 'expression' | 'jargon' | 'emoji' } => ({
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { tab: 'expression' | 'jargon' | 'emoji' } => ({
     tab: search.tab === 'jargon' || search.tab === 'emoji' ? search.tab : 'expression',
   }),
   component: lazyRouteComponent(() => import('./routes/resource/learning'), 'LearningPage'),
@@ -152,7 +190,7 @@ const expressionManagementRoute = createRoute({
 const personManagementRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/resource/person',
-  component: lazyRouteComponent(() => import('./routes/person'), 'PersonManagementPage'),
+  component: lazyRouteComponent(() => import('./routes/contacts'), 'ContactsPage'),
 })
 
 // 旧黑话地址进入学习页的黑话页签。
@@ -198,19 +236,6 @@ const reasoningProcessRoute = createRoute({
   component: lazyRouteComponent(() => import('./routes/logs'), 'ReasoningLogViewerPage'),
 })
 
-// MaiSaka 聊天流监控路由
-const plannerMonitorRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/planner-monitor',
-  component: lazyRouteComponent(() => import('./routes/monitor/index.tsx'), 'PlannerMonitorPage'),
-})
-
-const computerRoute = createRoute({
-  getParentRoute: () => protectedRoute,
-  path: '/computer',
-  component: lazyRouteComponent(() => import('./routes/computer'), 'ComputerPage'),
-})
-
 const filesRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/files',
@@ -238,7 +263,9 @@ const manageRoute = createRoute({
 const chatRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/chat',
-  validateSearch: (search: Record<string, unknown>): { setupTrial?: boolean; observe?: string; agent?: boolean } => ({
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { setupTrial?: boolean; observe?: string; agent?: boolean } => ({
     agent: search.agent === true || search.agent === 'true' ? true : undefined,
     setupTrial: search.setupTrial === true || search.setupTrial === 'true' ? true : undefined,
     observe: typeof search.observe === 'string' && search.observe ? search.observe : undefined,
@@ -250,7 +277,7 @@ const chatRoute = createRoute({
 const chatManagementRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/chat-management',
-  component: lazyRouteComponent(() => import('./routes/chat-management'), 'ChatManagementPage'),
+  component: lazyRouteComponent(() => import('./routes/contacts'), 'ContactsPage'),
 })
 
 // 外部程序嵌入用聊天室路由，不挂载 dashboard 顶栏
@@ -277,11 +304,22 @@ const pluginsEmbedRoute = createRoute({
 const pluginsRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/plugins',
-  beforeLoad: ({ search }) => { rememberMarketInstall(search) },
-  validateSearch: (search: Record<string, unknown>): { pluginId?: string; installPluginId?: string; installVersion?: string } => ({
+  beforeLoad: ({ search }) => {
+    rememberMarketInstall(search)
+  },
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { pluginId?: string; installPluginId?: string; installVersion?: string } => ({
     pluginId: typeof search.pluginId === 'string' ? search.pluginId.trim() || undefined : undefined,
-    installPluginId: typeof search.installPluginId === 'string' && /^[\p{L}\p{N}_.-]{1,256}$/u.test(search.installPluginId) ? search.installPluginId : undefined,
-    installVersion: typeof search.installVersion === 'string' && /^[\w.+-]{1,80}$/.test(search.installVersion) ? search.installVersion : undefined,
+    installPluginId:
+      typeof search.installPluginId === 'string' &&
+      /^[\p{L}\p{N}_.-]{1,256}$/u.test(search.installPluginId)
+        ? search.installPluginId
+        : undefined,
+    installVersion:
+      typeof search.installVersion === 'string' && /^[\w.+-]{1,80}$/.test(search.installVersion)
+        ? search.installVersion
+        : undefined,
   }),
   component: lazyRouteComponent(
     () => import('./routes/plugins/PluginMarketplacePage'),
@@ -350,10 +388,40 @@ const mcpSettingsRoute = createRoute({
 const dataTransferRoute = createRoute({
   getParentRoute: () => protectedRoute,
   path: '/data-transfer',
-  validateSearch: (search: Record<string, unknown>): { tab?: 'transfer' | 'files' } => ({
-    tab: search.tab === 'files' ? 'files' : undefined,
+  validateSearch: (
+    search: Record<string, unknown>
+  ): {
+    tab?: 'transfer' | 'files' | 'chat-migration' | 'user-migration'
+    source?: string
+    target?: string
+    fromMapping?: boolean
+  } => ({
+    tab:
+      search.tab === 'files' ||
+      search.tab === 'chat-migration' ||
+      (USER_DATA_MIGRATION_ENABLED && search.tab === 'user-migration')
+        ? search.tab
+        : undefined,
+    source: migrationUserId(search.source),
+    target: migrationUserId(search.target),
+    fromMapping: search.fromMapping === true || search.fromMapping === 'true' ? true : undefined,
   }),
   component: lazyRouteComponent(() => import('./routes/data-transfer'), 'DataTransferPage'),
+})
+
+const hostManagementRoute = createRoute({
+  getParentRoute: () => protectedRoute,
+  path: '/bots',
+  component: lazyRouteComponent(() => import('./routes/bots'), 'HostEntryPage'),
+})
+
+const componentLibraryRoute = createRoute({
+  getParentRoute: () => protectedRoute,
+  path: '/settings/components',
+  component: lazyRouteComponent(
+    () => import('./routes/settings/component-library-page'),
+    'ComponentLibraryPage'
+  ),
 })
 
 const settingsRoute = createRoute({
@@ -415,8 +483,10 @@ const routeTree = rootRoute.addChildren([
     pluginWebUIRoute,
     pluginWebUIManagerRoute,
     indexRoute,
+    helpHistoryRoute,
     statisticsRoute,
     botConfigRoute,
+    desktopPetRoute,
     modelConfigRoute,
     promptManagementRoute,
     emojiManagementRoute,
@@ -435,14 +505,14 @@ const routeTree = rootRoute.addChildren([
     dataTransferRoute,
     logsRoute,
     reasoningProcessRoute,
-    plannerMonitorRoute,
     agentRoute,
-    computerRoute,
     filesRoute,
     chatManagementRoute,
     chatRoute,
     manageRoute,
+    hostManagementRoute,
     settingsRoute,
+    componentLibraryRoute,
     packMarketRoute,
     packDetailRoute,
     webuiFeedbackSurveyRoute,
@@ -481,5 +551,11 @@ export const registeredRoutePaths = new Set(collectRoutePaths(routeTree as Route
 declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router
+  }
+}
+
+declare module '@tanstack/history' {
+  interface HistoryState {
+    helpDraft?: { id: number; question?: string; submitted?: boolean }
   }
 }

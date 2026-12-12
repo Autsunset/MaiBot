@@ -1,11 +1,14 @@
 ﻿from datetime import datetime
-from typing import Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import asyncio
 import base64
 
 from src.common.logger import get_logger
 from src.config.config import global_config
+
+if TYPE_CHECKING:
+    from src.chat.message_receive.message import SessionMessage
 
 logger = get_logger("plugin_runtime.integration")
 
@@ -45,7 +48,8 @@ def _resolve_llm_capability_route(
     if requested_model_name:
         return _DEFAULT_PLUGIN_LLM_TASK, requested_model_name
 
-    if model_alias in available_tasks:
+    # 已撤销的 emoji 仍作为旧 SDK 的任务名交给服务层解析到 planner。
+    if model_alias in available_tasks or model_alias == "emoji":
         return model_alias, None
 
     return _DEFAULT_PLUGIN_LLM_TASK, model_alias or None
@@ -406,7 +410,7 @@ class RuntimeCoreCapabilityMixin:
             success, result = await replyer.generate_reply_with_context(
                 stream_id=stream_id, chat_history=[], reply_message=None,
                 reply_tool_args={
-                    "reply_reference": reference, "reply_style": "长回复", "_plugin_reply_prompt": format_instruction,
+                    "chat_anlyze": reference, "reply_style": "长回复", "_plugin_reply_prompt": format_instruction,
                 },
                 sub_agent_runner=select_expressions, log_reply=False,
             )
@@ -421,14 +425,20 @@ class RuntimeCoreCapabilityMixin:
             return {"success": False, "error": str(exc)}
 
     @staticmethod
-    def _build_send_result(args: Dict[str, Any], sent_message: Any = None, error: str = "") -> Dict[str, Any]:
+    def _build_send_result(
+        args: Dict[str, Any],
+        sent_message: Optional["SessionMessage"] = None,
+        error: str = "",
+    ) -> Dict[str, Any]:
         """按调用方选择返回兼容布尔结果或包含平台消息 ID 的详细结果。"""
 
         sent = sent_message is not None
         result: Dict[str, Any] = {"success": sent}
         if bool(args.get("return_details", False)):
-            message_id = str(sent_message.platform_message_id or "").strip() if sent else ""
-            result.update({"sent": sent, "message_id": message_id or None})
+            message_id = sent_message.platform_message_id if sent_message is not None else None
+            result.update({"sent": sent, "message_id": message_id})
+            if sent_message is not None and sent_message.post_delivery_errors:
+                result["post_delivery_errors"] = list(sent_message.post_delivery_errors)
         if error:
             result["error"] = error
         return result
@@ -925,7 +935,10 @@ class RuntimeCoreCapabilityMixin:
         del capability
         from src.plugin_runtime.component_query import component_query_service
 
-        plugin_name = str(args.get("plugin_name", plugin_id))
+        raw_plugin_name = args.get("plugin_name")
+        plugin_name = str(raw_plugin_name).strip() if raw_plugin_name is not None else ""
+        if not plugin_name:
+            plugin_name = plugin_id
         key = str(args.get("key", ""))
         default = args.get("default")
 
@@ -954,7 +967,10 @@ class RuntimeCoreCapabilityMixin:
         del capability
         from src.plugin_runtime.component_query import component_query_service
 
-        plugin_name = str(args.get("plugin_name", plugin_id))
+        raw_plugin_name = args.get("plugin_name")
+        plugin_name = str(raw_plugin_name).strip() if raw_plugin_name is not None else ""
+        if not plugin_name:
+            plugin_name = plugin_id
         try:
             config = component_query_service.get_plugin_config(plugin_name)
             if config is None:

@@ -32,6 +32,33 @@ async def test_handle_file_changes_throttles_reload():
 
 
 @pytest.mark.asyncio
+async def test_handle_file_changes_allows_first_reload_when_monotonic_below_interval(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    manager = ConfigManager()
+    manager._hot_reload_min_interval_s = 100.0
+
+    called = 0
+
+    async def reload_stub(changed_scopes=None, **kwargs) -> bool:
+        nonlocal called
+        called += 1
+        return True
+
+    manager.reload_config = reload_stub  # type: ignore[method-assign]
+    changes = [FileChange(change_type=Change.modified, path=Path("/tmp/bot_config.toml"))]
+    loop = asyncio.get_running_loop()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(loop, "time", lambda: 5.0)
+        await manager._handle_file_changes(changes)
+        await manager._handle_file_changes(changes)
+
+    assert called == 1
+    assert manager._last_hot_reload_monotonic == 5.0
+
+
+@pytest.mark.asyncio
 async def test_handle_file_changes_timeout_logged(caplog):
     manager = ConfigManager()
     manager._hot_reload_min_interval_s = 0.0
@@ -88,7 +115,7 @@ async def test_handle_file_changes_skips_already_loaded_content(monkeypatch: pyt
     await manager._handle_file_changes(changes)
 
     assert called == 0
-    assert manager._last_hot_reload_monotonic == 0
+    assert manager._last_hot_reload_monotonic is None
 
 
 @pytest.mark.asyncio
@@ -166,7 +193,7 @@ async def test_reload_config_notifies_section_callback_only_on_match(monkeypatch
     from src.config.config import Config
 
     new_config = Config()
-    new_config.webui.anti_crawler_mode = "strict"
+    new_config.webui.webui_style = 1
     manager = _make_reload_test_manager(monkeypatch, new_config)
 
     notified_all: list[int] = []

@@ -13,6 +13,8 @@ class WaitTimes:
     active: float
     same_author: float
     different_author: float
+    batch_limit: float = 8.0
+    mention_limit: float = 1.0
 
 
 WAIT_PROFILES: Dict[DebounceMode, WaitTimes] = {
@@ -21,10 +23,14 @@ WAIT_PROFILES: Dict[DebounceMode, WaitTimes] = {
     "steady": WaitTimes(4.0, 7.0, 4.0, 2.0),
 }
 
+GROUP_WAIT_PROFILES: Dict[DebounceMode, WaitTimes] = {
+    "fast": WAIT_PROFILES["fast"],
+    "natural": WaitTimes(2.5, 6.0, 2.5, 1.0, batch_limit=10.0, mention_limit=2.0),
+    "steady": WaitTimes(5.0, 9.0, 5.0, 3.0, batch_limit=12.0, mention_limit=3.5),
+}
+
 QUIET_THRESHOLD = 30.0
 BARE_IMAGE_MIN_WAIT = 4.0
-BATCH_LIMIT = 8.0
-MENTION_LIMIT = 1.0
 
 
 class MessageDebouncer:
@@ -32,6 +38,7 @@ class MessageDebouncer:
 
     def __init__(self) -> None:
         self._first: Optional[float] = None
+        self._batch_deadline: Optional[float] = None
         self._last_arrival: Optional[float] = None
         self._last_author: Optional[str] = None
         self._deadline: Optional[float] = None
@@ -54,9 +61,10 @@ class MessageDebouncer:
         wall_time: float,
         now: float,
         mode: DebounceMode = "natural",
+        is_group: bool = False,
     ) -> str:
-        """更新截止时间并返回本次规则说明；预处理耗时也占用 8 秒/1 秒上限。"""
-        waits = WAIT_PROFILES[mode]
+        """更新截止时间并返回本次规则说明；预处理耗时也计入批次和提及上限。"""
+        waits = (GROUP_WAIT_PROFILES if is_group else WAIT_PROFILES)[mode]
         arrival = now - max(0.0, wall_time - received_at)
         previous_arrival = self._last_arrival
         previous_author = self._last_author
@@ -64,19 +72,28 @@ class MessageDebouncer:
             arrival = max(arrival, self._last_arrival)
         self._last_arrival = arrival
         self._last_author = author
-        new_batch = self._first is None
-        if new_batch:
-            self._first = arrival
+        first = self._first
+        new_batch = first is None
+        if first is None:
+            first = arrival
+            self._first = first
+        batch_deadline = first + waits.batch_limit
+        existing_batch_deadline = self._batch_deadline
+        if existing_batch_deadline is not None:
+            batch_deadline = min(existing_batch_deadline, batch_deadline)
+        self._batch_deadline = batch_deadline
         if at_bot:
-            urgent = now - max(0.0, wall_time - received_at) + MENTION_LIMIT
+            urgent = now - max(0.0, wall_time - received_at) + waits.mention_limit
             self._urgent = min(self._urgent, urgent) if self._urgent is not None else urgent
         # 已到期但因模型/工具忙碌尚未消费的批次，不允许被新消息重新延长。
         # 这些消息仍进入原有上下文缓存，一起消费，不为补偿模型忙碌再排一遍队。
-        if self._deadline is None or self._deadline > now:
+        deadline = self._deadline
+        urgent_limit = self._urgent
+        if deadline is None or deadline > now:
             reasons = []
-            limit = self._first + BATCH_LIMIT
-            if self._urgent is not None:
-                limit = min(limit, self._urgent)
+            limit = batch_deadline
+            if urgent_limit is not None:
+                limit = min(limit, urgent_limit)
             if new_batch:
                 active = previous_arrival is not None and arrival - previous_arrival <= QUIET_THRESHOLD
                 wait = waits.active if active else waits.quiet
@@ -91,11 +108,13 @@ class MessageDebouncer:
             # 纯表情包仍可把截止时间提前，但不能在已有批次上继续续长。
             if is_pure_emoji and not new_batch:
                 reasons.append("纯表情包不延长等待")
-                candidate = min(candidate, self._deadline)
-            if candidate > self._first + BATCH_LIMIT:
-                reasons.append("受整批 8 秒上限限制")
-            if self._urgent is not None and candidate > self._urgent:
-                reasons.append("受@或提及 1 秒上限限制")
+                if deadline is None:
+                    raise RuntimeError("防抖批次缺少截止时间")
+                candidate = min(candidate, deadline)
+            if candidate > batch_deadline:
+                reasons.append(f"受整批 {batch_deadline - first:g} 秒上限限制")
+            if urgent_limit is not None and candidate > urgent_limit:
+                reasons.append("受@或提及上限限制")
             self._deadline = min(candidate, limit)
             reason = "；".join(reasons)
         else:
@@ -103,7 +122,13 @@ class MessageDebouncer:
         self.changed.set()
         return reason
 
+    def finish(self, *, now: float) -> None:
+        """立即结束当前批次等待，保留已到期状态，避免后续消息重新延长本批。"""
+        if self._deadline is not None:
+            self._deadline = min(self._deadline, now)
+        self.changed.set()
+
     def consume(self) -> None:
-        """本批消息已收走；只保留上一条的时间和发言人，用于下一批判断。"""
-        self._first = self._deadline = self._urgent = None
+        """结束当前防抖批次，只保留上一条消息的时间和发言人供下一批使用。"""
+        self._first = self._batch_deadline = self._deadline = self._urgent = None
         self.changed.set()

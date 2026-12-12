@@ -86,8 +86,8 @@ port and review.
 
 ## NAS SQLite cache budget (2026-12-12)
 
-The main pool and thread-local memory store use a 16 MiB page cache budget per
-connection. The latter is a one-line compatibility patch in
+After merging 1.4.11 the main pool uses upstream's 16,000 KiB budget and the
+thread-local memory store uses 16 MiB per connection. The latter is a one-line compatibility patch in
 `src/A_memorix/core/storage/sqlite_connection.py`: `MaiBot_branch` hard-codes
 62.5 MiB per thread without a host setting. On subtree sync, prefer an upstream
 setting once available. This does not limit stored memories or retrieval results.

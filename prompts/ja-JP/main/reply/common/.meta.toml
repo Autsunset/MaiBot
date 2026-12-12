@@ -1,0 +1,14 @@
+[response_splitter]
+display_name = "返信の区切り選択"
+advanced = true
+description = "原文の候補境界だけを選び、本文を書き換えずコードで分割します。"
+
+[maisaka_expression_selector]
+display_name = "表現の選択"
+advanced = true
+description = "チャットの文脈に基づき、候補の中から今回の返信に合う表現を選びます。"
+
+[reply_supplement]
+display_name = "返信補足の構成"
+advanced = true
+description = "本文の並行生成中に、引用・添付・送信順などの返信補足を構成します。"

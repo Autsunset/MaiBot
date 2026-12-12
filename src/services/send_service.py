@@ -8,14 +8,16 @@
 3. 具体走插件链还是 legacy 旧链，由 Platform IO 内部统一决策。
 """
 
+from contextlib import contextmanager
 from copy import deepcopy
-from typing import Any, Dict, List, Optional
+from datetime import datetime
+from inspect import isawaitable
+from typing import Any, Dict, Iterator, List, Optional
 
 import asyncio
 import base64
 import hashlib
 import time
-from datetime import datetime
 
 from src.chat.message_receive.chat_manager import BotChatSession
 from src.chat.message_receive.chat_manager import chat_manager as _chat_manager
@@ -42,7 +44,11 @@ from src.platform_io import DeliveryBatch, DriverKind, get_platform_io_manager
 from src.platform_io.route_key_factory import RouteKeyFactory
 from src.plugin_runtime.hook_payloads import deserialize_session_message, serialize_session_message
 from src.plugin_runtime.hook_schema_utils import build_object_schema
-from src.plugin_runtime.host.hook_dispatcher import HookDispatchResult
+from src.plugin_runtime.host.hook_dispatcher import (
+    HookAbortedError,
+    HookDispatchResult,
+    query_runtime_hook_handlers,
+)
 from src.plugin_runtime.host.hook_spec_registry import HookSpec, HookSpecRegistry
 
 logger = get_logger("send_service")
@@ -232,20 +238,33 @@ async def _invoke_send_hook(
         tuple[HookDispatchResult, SessionMessage]: Hook 聚合结果以及可能被改写后的消息对象。
     """
 
+    runtime_manager = _get_runtime_manager()
+    has_handlers = query_runtime_hook_handlers(runtime_manager, hook_name)
+    needs_pet_push = hook_name == "send_service.after_send" and bool(kwargs.get("sent"))
+    if not has_handlers and not needs_pet_push:
+        return HookDispatchResult(hook_name=hook_name), message
+
     serialized_message = serialize_session_message(message)
-    if hook_name == "send_service.after_send" and kwargs.get("sent"):
+    if needs_pet_push:
         from src.common.runtime_loop import run_on_main_loop
         from src.desktop_pet.service import desktop_pet_service
 
         await run_on_main_loop(desktop_pet_service.notify_reply(serialized_message))
-    hook_result = await _get_runtime_manager().invoke_hook(
+    if not has_handlers:
+        return HookDispatchResult(hook_name=hook_name), message
+
+    hook_result = await runtime_manager.invoke_hook(
         hook_name,
         message=serialized_message,
         **kwargs,
     )
     mutated_message = message
     raw_message = hook_result.kwargs.get("message")
-    if raw_message is not None:
+    try:
+        modified = bool(hook_result.modified)
+    except AttributeError:
+        modified = False
+    if modified and hook_name != "send_service.after_send" and raw_message is not None:
         try:
             mutated_message = deserialize_session_message(raw_message)
         except Exception as exc:
@@ -284,7 +303,11 @@ def _inherit_platform_io_route_metadata(target_stream: BotChatSession) -> Dict[s
         inherited_metadata["platform_io_target_group_id"] = normalized_group_id
 
     if target_stream.user_id and (normalized_user_id := str(target_stream.user_id).strip()):
-        inherited_metadata["platform_io_target_user_id"] = normalized_user_id
+        from src.person_info.identity import resolve_private_transport_user
+
+        inherited_metadata["platform_io_target_user_id"] = resolve_private_transport_user(
+            target_stream.platform, normalized_user_id, target_stream.account_id, target_stream.scope,
+        )
 
     return inherited_metadata
 
@@ -539,7 +562,37 @@ def _build_outbound_session_message(
         logger.error(f"[SendService] 未找到聊天流: {stream_id}")
         return None
 
-    bot_user_id = get_bot_account(target_stream.platform, target_stream.account_id)
+    effective_account_id = str(target_stream.account_id or "").strip() or None
+    effective_scope = str(target_stream.scope or "").strip() or None
+    if effective_account_id is None or effective_scope is None:
+        target_id = str((target_stream.group_id if target_stream.is_group_session else target_stream.user_id) or "").strip()
+        if target_id:
+            normalized_platform = str(target_stream.platform or "").strip().lower()
+            matching_routes = {
+                (
+                    str(candidate.account_id).strip(),
+                    str(candidate.scope or "").strip() or None,
+                )
+                for candidate in _chat_manager.sessions.values()
+                if str(candidate.platform or "").strip().lower() == normalized_platform
+                and candidate.is_group_session == target_stream.is_group_session
+                and str((candidate.group_id if candidate.is_group_session else candidate.user_id) or "").strip()
+                == target_id
+                and str(candidate.account_id or "").strip()
+                and (effective_account_id is None or str(candidate.account_id).strip() == effective_account_id)
+                and (effective_scope is None or (str(candidate.scope or "").strip() or None) == effective_scope)
+            }
+            if len(matching_routes) == 1:
+                matched_account, matched_scope = next(iter(matching_routes))
+                effective_account_id = effective_account_id or matched_account
+                effective_scope = effective_scope if effective_scope is not None else matched_scope
+            elif len(matching_routes) > 1 and effective_account_id is None:
+                logger.error(
+                    f"[SendService] 聊天流 {stream_id} 缺少 account_id，且同目标存在多个账号会话，拒绝猜测发送身份"
+                )
+                return None
+
+    bot_user_id = get_bot_account(target_stream.platform, effective_account_id)
     if not bot_user_id:
         logger.error(f"[SendService] 平台 {target_stream.platform} 未配置机器人账号，无法发送消息")
         return None
@@ -574,7 +627,7 @@ def _build_outbound_session_message(
         platform=target_stream.platform,
     )
     outbound_message.account_id = bot_user_id
-    outbound_message.scope = target_stream.scope
+    outbound_message.scope = effective_scope
     outbound_message.message_info = MessageInfo(
         user_info=UserInfo(
             user_id=bot_user_id,
@@ -703,6 +756,19 @@ async def _prepare_message_for_platform_io(
         await asyncio.sleep(typing_time)
 
 
+@contextmanager
+def _post_delivery_step(message: SessionMessage, step: str) -> Iterator[None]:
+    """平台已确认送达，各后续步骤独立报告错误并保留送达回执。"""
+    try:
+        yield
+    except Exception:
+        message.post_delivery_errors += (step,)
+        logger.exception(
+            f"[SendService] 消息已送达，后续处理失败: step={step} "
+            f"session_id={message.session_id} message_id={message.message_id}"
+        )
+
+
 async def _store_sent_message(message: SessionMessage) -> None:
     """将已成功发送的消息写入数据库。
 
@@ -741,35 +807,30 @@ async def _dispatch_adapter_callbacks(delivery_batch: DeliveryBatch) -> None:
     Args:
         delivery_batch: Platform IO 返回的批量回执。
     """
-    try:
-        from src.common.message_server import api as message_server_api
+    from src.common.message_server import api as message_server_api
 
-        global_api = getattr(message_server_api, "global_api", None)
-        custom_handlers = getattr(global_api, "_custom_message_handlers", None)
-        if not isinstance(custom_handlers, dict):
-            return
+    server = message_server_api.global_api
+    if server is None:
+        return
 
-        for receipt in delivery_batch.sent_receipts:
-            raw_callbacks = receipt.metadata.get("adapter_callbacks")
-            if not isinstance(raw_callbacks, list):
+    for receipt in delivery_batch.sent_receipts:
+        raw_callbacks = receipt.metadata.get("adapter_callbacks")
+        if not isinstance(raw_callbacks, list):
+            continue
+
+        for raw_callback in raw_callbacks:
+            if not isinstance(raw_callback, dict):
                 continue
 
-            for raw_callback in raw_callbacks:
-                if not isinstance(raw_callback, dict):
-                    continue
+            callback_name = str(raw_callback.get("name") or "").strip()
+            payload = raw_callback.get("payload")
+            if not callback_name or not isinstance(payload, dict):
+                continue
 
-                callback_name = str(raw_callback.get("name") or "").strip()
-                payload = raw_callback.get("payload")
-                if not callback_name or not isinstance(payload, dict):
-                    continue
-
-                handler = custom_handlers.get(callback_name)
-                if handler is None:
-                    continue
-
-                await handler(payload)
-    except Exception as exc:
-        logger.warning(f"[SendService] 分发适配器回调失败: {exc}")
+            for handler in server.custom_message_handlers.get(callback_name, []):
+                result = handler(payload)
+                if isawaitable(result):
+                    await result
 
 
 async def _notify_memory_automation_on_message_sent(message: SessionMessage) -> None:
@@ -778,13 +839,9 @@ async def _notify_memory_automation_on_message_sent(message: SessionMessage) -> 
     Args:
         message: 已成功发送的内部消息对象。
     """
-    try:
-        from src.services.memory_flow_service import memory_automation_service
+    from src.services.memory_flow_service import memory_automation_service
 
-        await memory_automation_service.on_message_sent(message)
-    except Exception as exc:
-        session_id = message.session_id or "unknown-session"
-        logger.warning(f"[{session_id}] 长期记忆人物事实写回注册失败: {exc}")
+    await memory_automation_service.on_message_sent(message)
 
 
 def _record_sent_emoji_usage(message: SessionMessage) -> None:
@@ -798,13 +855,10 @@ def _record_sent_emoji_usage(message: SessionMessage) -> None:
     if not emoji_hashes:
         return
 
-    try:
-        from src.emoji_system.emoji_manager import emoji_manager
+    from src.emoji_system.emoji_manager import emoji_manager
 
-        for emoji_hash in emoji_hashes:
-            emoji_manager.update_emoji_usage_by_hash(emoji_hash, log_missing=False)
-    except Exception as exc:
-        logger.warning(f"[SendService] 记录表情包使用次数失败: {exc}")
+    for emoji_hash in emoji_hashes:
+        emoji_manager.update_emoji_usage_by_hash(emoji_hash, log_missing=False)
 
 
 def _sync_sent_message_to_maisaka_history(
@@ -818,15 +872,13 @@ def _sync_sent_message_to_maisaka_history(
     if not session_id:
         return
 
-    try:
-        from src.chat.heart_flow.heartflow_manager import heartflow_manager
+    from src.chat.heart_flow.heartflow_manager import heartflow_manager
 
-        runtime = heartflow_manager.heartflow_chat_list.get(session_id)
-        if runtime is None:
-            return
-        runtime.append_sent_message_to_chat_history(message, source_kind=source_kind)
-    except Exception as exc:
-        logger.warning(f"[SendService] 同步消息到 Maisaka 历史失败: session_id={session_id} error={exc}")
+    runtime = heartflow_manager.heartflow_chat_list.get(session_id)
+    if runtime is None:
+        return
+    if not runtime.append_sent_message_to_chat_history(message, source_kind=source_kind):
+        raise RuntimeError("同步已发送消息到 Maisaka 历史失败")
 
 
 def _log_platform_io_failures(delivery_batch: DeliveryBatch) -> None:
@@ -854,6 +906,7 @@ async def _send_via_platform_io(
     reply_message: Optional[MaiMessage] = None,
     storage_message: bool,
     show_log: bool,
+    raise_on_hook_abort: bool = False,
 ) -> Optional[SessionMessage]:
     """通过 Platform IO 发送消息。
 
@@ -866,7 +919,7 @@ async def _send_via_platform_io(
         show_log: 是否输出发送成功日志。
 
     Returns:
-        bool: 发送成功时返回 ``True``。
+        Optional[SessionMessage]: 平台确认送达后返回带回执的消息，未送达时返回 None。
     """
     before_send_result, message = await _invoke_send_hook(
         "send_service.before_send",
@@ -879,6 +932,8 @@ async def _send_via_platform_io(
     )
     if before_send_result.aborted:
         logger.info(f"[SendService] 消息 {message.message_id} 在发送前被 Hook 中止")
+        if raise_on_hook_abort:
+            raise HookAbortedError(before_send_result)
         return None
 
     before_kwargs = before_send_result.kwargs
@@ -897,7 +952,7 @@ async def _send_via_platform_io(
         return None
 
     try:
-        route_key = platform_io_manager.build_route_key_from_message(message)
+        route_key = platform_io_manager.resolve_outbound_route_key(message)
     except Exception as exc:
         logger.warning(f"[SendService] 根据消息构造 Platform IO 路由键失败: {exc}")
         return None
@@ -919,11 +974,11 @@ async def _send_via_platform_io(
         logger.error(f"[SendService] Platform IO 发送异常: {exc}", exc_info=True)
         return None
 
-    sent = bool(delivery_batch.has_success)
+    sent = delivery_batch.has_success
     if sent:
+        message.post_delivery_errors = ()
         await _apply_successful_delivery_receipt(message, delivery_batch)
-        await _dispatch_adapter_callbacks(delivery_batch)
-    await _invoke_send_hook(
+    after_send = _invoke_send_hook(
         "send_service.after_send",
         message,
         sent=sent,
@@ -933,12 +988,27 @@ async def _send_via_platform_io(
         storage_message=storage_message,
         show_log=show_log,
     )
+    if not sent:
+        await after_send
+        _log_platform_io_failures(delivery_batch)
+        return None
 
-    if delivery_batch.has_success:
-        _record_sent_emoji_usage(message)
-        if storage_message:
+    with _post_delivery_step(message, "after_send"):
+        hook_result, _ = await after_send
+        if hook_result.errors:
+            raise RuntimeError("；".join(hook_result.errors))
+    if any(isinstance(component, EmojiComponent) for component in message.raw_message.components):
+        with _post_delivery_step(message, "emoji_usage"):
+            await asyncio.to_thread(_record_sent_emoji_usage, message)
+    if storage_message:
+        with _post_delivery_step(message, "storage"):
             await _store_sent_message(message)
+    # message_id_echo 会按内部 ID 更新已入库的记录。
+    with _post_delivery_step(message, "adapter_callbacks"):
+        await _dispatch_adapter_callbacks(delivery_batch)
+    with _post_delivery_step(message, "memory"):
         await _notify_memory_automation_on_message_sent(message)
+    with _post_delivery_step(message, "log"):
         should_log_delivery = show_log and any(
             receipt.driver_kind != DriverKind.LOCAL
             for receipt in delivery_batch.sent_receipts
@@ -966,10 +1036,7 @@ async def _send_via_platform_io(
                 f"[{route_key.account_id or ''}:{route_key.platform}:{driver_names}] "
                 f"[{session_name}] {global_config.bot.nickname}: {_build_outbound_log_preview(message)}"
             )
-        return message
-
-    _log_platform_io_failures(delivery_batch)
-    return None
+    return message
 
 
 async def send_session_message_with_message(
@@ -983,8 +1050,9 @@ async def send_session_message_with_message(
     show_log: bool = True,
     sync_to_maisaka_history: bool = False,
     maisaka_source_kind: str = "outbound_send",
+    raise_on_hook_abort: bool = False,
 ) -> Optional[SessionMessage]:
-    """统一发送一条内部消息，并返回最终发送成功的消息对象。"""
+    """统一发送消息；raise_on_hook_abort 允许调用方接收带原因的 HookAbortedError。"""
     if not message.message_id:
         logger.error("[SendService] 消息缺少 message_id，无法发送")
         raise ValueError("消息缺少 message_id，无法发送")
@@ -997,12 +1065,11 @@ async def send_session_message_with_message(
         reply_message=reply_message,
         storage_message=storage_message,
         show_log=show_log,
+        raise_on_hook_abort=raise_on_hook_abort,
     )
     if sent_message is not None and sync_to_maisaka_history:
-        _sync_sent_message_to_maisaka_history(
-            sent_message,
-            source_kind=str(maisaka_source_kind or "outbound_send"),
-        )
+        with _post_delivery_step(sent_message, "history"):
+            _sync_sent_message_to_maisaka_history(sent_message, source_kind=maisaka_source_kind)
     return sent_message
 
 
@@ -1101,6 +1168,9 @@ async def _send_to_target_with_message(
     selected_expressions: Optional[List[int]] = None,
     sync_to_maisaka_history: bool = False,
     maisaka_source_kind: str = "outbound_send",
+    raise_on_hook_abort: bool = False,
+    *,
+    quote_message: Optional[MaiMessage] = None,
 ) -> Optional[SessionMessage]:
     """向指定目标构建并发送消息。
 
@@ -1114,17 +1184,23 @@ async def _send_to_target_with_message(
         storage_message: 是否将发送结果写入消息存储。
         show_log: 是否输出发送日志。
         selected_expressions: 可选的表情候选索引列表。
+        raise_on_hook_abort: 为 True 时向调用方传递带原因的 Hook 中止。
+        quote_message: 独立的显示引用目标；未指定时引用 reply_message，不改变被动回复锚点。
 
     Returns:
-        bool: 发送成功返回 ``True``，否则返回 ``False``。
+        Optional[SessionMessage]: 已送达的消息包含平台回执及后续失败步骤，未送达时返回 None。
     """
     try:
-        if set_reply and reply_message is None:
+        reference_message = quote_message if quote_message is not None else reply_message
+        if set_reply and reference_message is None:
             logger.warning("[SendService] 使用引用回复，但未提供回复消息")
             return None
 
         if show_log:
             logger.debug(f"[SendService] 发送{_describe_message_sequence(message_sequence)}消息到 {stream_id}")
+
+        if _chat_manager.get_session_by_session_id(stream_id) is None:
+            await asyncio.to_thread(_chat_manager.get_existing_session_by_session_id, stream_id)
 
         outbound_message = _build_outbound_session_message(
             message_sequence=message_sequence,
@@ -1148,6 +1224,8 @@ async def _send_to_target_with_message(
         )
         if after_build_result.aborted:
             logger.info(f"[SendService] 消息 {outbound_message.message_id} 在构建后被 Hook 中止")
+            if raise_on_hook_abort:
+                raise HookAbortedError(after_build_result)
             return None
 
         after_build_kwargs = after_build_result.kwargs
@@ -1160,12 +1238,13 @@ async def _send_to_target_with_message(
             outbound_message,
             typing=typing,
             set_reply=set_reply,
-            reply_message_id=reply_message.message_id if reply_message is not None else None,
-            reply_message=reply_message,
+            reply_message_id=reference_message.message_id if reference_message is not None else None,
+            reply_message=reference_message,
             storage_message=storage_message,
             show_log=show_log,
             sync_to_maisaka_history=sync_to_maisaka_history,
             maisaka_source_kind=maisaka_source_kind,
+            raise_on_hook_abort=raise_on_hook_abort,
         )
         if sent_message is not None:
             logger.debug(f"[SendService] 成功发送消息到 {stream_id}")
@@ -1173,6 +1252,8 @@ async def _send_to_target_with_message(
 
         logger.error("[SendService] 发送消息失败")
         return None
+    except HookAbortedError:
+        raise
     except Exception as exc:
         logger.exception(f"[SendService] 发送消息时出错: {exc}")
         return None
@@ -1252,6 +1333,7 @@ async def emoji_to_stream_with_message(
     reply_message: Optional[MaiMessage] = None,
     sync_to_maisaka_history: bool = False,
     maisaka_source_kind: str = "outbound_send",
+    raise_on_hook_abort: bool = False,
 ) -> Optional[SessionMessage]:
     """向指定流发送表情消息，并返回发送成功后的消息对象。"""
     return await _send_to_target_with_message(
@@ -1263,6 +1345,7 @@ async def emoji_to_stream_with_message(
         reply_message=reply_message,
         sync_to_maisaka_history=sync_to_maisaka_history,
         maisaka_source_kind=maisaka_source_kind,
+        raise_on_hook_abort=raise_on_hook_abort,
     )
 
 

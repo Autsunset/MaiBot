@@ -1,6 +1,7 @@
 """去重、来源独立性和中断恢复使用真实 SQLite，不依赖本地实验目录。"""
 
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import asyncio
@@ -9,7 +10,10 @@ import json
 import numpy as np
 import pytest
 
+from src.A_memorix.core.embedding import EmbeddingAPIAdapter
+from src.A_memorix.core.runtime.sdk_memory_kernel import SDKMemoryKernel
 from src.A_memorix.core.runtime.services.ingest_service import MemoryIngestService
+from src.A_memorix.core.storage import GraphStore, VectorStore
 from src.A_memorix.core.storage.metadata_store import MetadataStore
 from src.A_memorix.core.utils.fact_deduplication import FactDeduplicator, fact_scope_lock, observation_id
 from src.A_memorix.core.utils.summary_importer import SummaryImporter
@@ -257,7 +261,7 @@ async def test_public_hits_omit_internal_decisions_and_possible_duplicates(store
         _filter_episode_hits=lambda hits: hits,
         _filter_current_effective_hits=lambda hits: hits,
     )
-    reader = MemorySearchHitProcessingService(kernel)
+    reader = MemorySearchHitProcessingService(cast(SDKMemoryKernel, kernel))
     result = reader._filter_user_visible_hits([{"type": "paragraph", "hash": paragraph, "content": "ignored"}])
     assert result[0]["content"] == "甲喜欢绿茶。"
     assert not any(key.startswith("dedup_") or key == "fact_dedup_decisions" for key in result[0]["metadata"])
@@ -415,7 +419,13 @@ async def test_summary_partial_filter_and_checkpoint_recovery(store, monkeypatch
         captured.append((text, entities, relations))
         return store.add_paragraph(content=text, source=f"chat_summary:{stream_id}", metadata=kwargs["metadata"])
 
-    importer = SummaryImporter(None, SimpleNamespace(save=lambda: None), store, None, {})
+    importer = SummaryImporter(
+        cast(VectorStore, None),
+        cast(GraphStore, SimpleNamespace(save=lambda: None)),
+        store,
+        cast(EmbeddingAPIAdapter, None),
+        {},
+    )
     monkeypatch.setattr(importer, "_execute_import", write)
     monkeypatch.setattr(importer, "_persist_vector_store", lambda value: None)
     assert importer._existing_summary_result(stream_id="chat-a", metadata=payload["metadata"]) is None
@@ -459,14 +469,13 @@ async def test_person_receipt_resumes_without_rejudging_or_duplicating_evidence(
     kernel = SimpleNamespace(
         metadata_store=store,
         embedding_manager=None,
-        vector_store=None,
         _paragraph_store=lambda: None,
         initialize=AsyncMock(),
         _is_chat_filtered=lambda **kwargs: False,
         _persist=persist,
         _enqueue_person_profile_refresh=lambda *args, **kwargs: None,
     )
-    service = MemoryIngestService(kernel)
+    service = MemoryIngestService(cast(SDKMemoryKernel, kernel))
 
     async def raw(self, **kwargs):
         nonlocal failed
@@ -507,7 +516,13 @@ async def test_all_duplicate_summary_has_no_paragraph_or_vector_write(store, mon
     plan = await coordinator(store).plan(
         scope_type="chat", scope_id="chat-a", facts=[{"fact_id": "f1", "text": "甲喜欢绿茶。"}], source=source(2)
     )
-    importer = SummaryImporter(None, SimpleNamespace(save=lambda: None), store, None, {})
+    importer = SummaryImporter(
+        cast(VectorStore, None),
+        cast(GraphStore, SimpleNamespace(save=lambda: None)),
+        store,
+        cast(EmbeddingAPIAdapter, None),
+        {},
+    )
     monkeypatch.setattr(importer, "_execute_import", AsyncMock(side_effect=AssertionError("全重复不应写段落")))
     monkeypatch.setattr(importer, "_persist_vector_store", lambda value: None)
     payload = {
@@ -537,8 +552,10 @@ def test_schema_28_upgrade_retains_completed_checkpoint_without_backfill(tmp_pat
     monkeypatch.setattr(store, "backfill_person_fact_claims", lambda: pytest.fail("不得批量回填历史事实"))
     store.connect()
     try:
-        assert store.get_schema_version() == 29
-        assert store.get_summary_checkpoint("old-window")["phase"] == "complete"
+        assert store.get_schema_version() == 31
+        checkpoint = store.get_summary_checkpoint("old-window")
+        assert checkpoint is not None
+        assert checkpoint["phase"] == "complete"
         assert store.get_summary_checkpoint_count("chat-a") == 10
     finally:
         store.close()
@@ -582,7 +599,6 @@ def test_profile_projection_preserves_budget_after_removing_retracted_facts(stor
     buckets = service._classify_profile_evidence_rule_based(
         relation_edges=[],
         vector_evidence=evidence,
-        memory_traits=[],
     )
     texts = [text for values in buckets.values() for text in values]
     assert texts == [current[:budget]]
